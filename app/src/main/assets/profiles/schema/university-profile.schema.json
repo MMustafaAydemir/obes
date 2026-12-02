@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UniversityProfile",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "baseUrl", "login"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "baseUrl": { "type": "string", "format": "uri", "pattern": "^[hH][tT][tT][pP][sS]://" },
+    "login": { "allOf": [{ "$ref": "#/$defs/page" }, { "required": ["path"] }] },
+    "loginSuccessPath": { "type": "string", "pattern": "^/(?!/)[^#]*$" },
+    "sessionRefererPath": { "type": "string", "pattern": "^/(?!/)[^#]*$" },
+    "requiredSessionCookies": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+    "diagnosticPaths": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^/(?!/)[^#]*$" } },
+    "grading": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "coefficients": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 4 } },
+        "thresholds": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 100 } },
+        "excluded": { "type": "array", "uniqueItems": true, "items": { "type": "string" } }
+      }
+    },
+    "pages": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/page" }
+    }
+  },
+  "$defs": {
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [{ "required": ["path"] }, { "required": ["menu"] }],
+      "properties": {
+        "path": { "type": "string", "pattern": "^/(?!/)[^#]*$" },
+        "menu": { "$ref": "#/$defs/menu" },
+        "selectors": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "menu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shellPath", "linkSelector"],
+      "properties": {
+        "shellPath": { "type": "string", "pattern": "^/(?!/)[^#]*$" },
+        "linkSelector": { "type": "string", "minLength": 1 },
+        "linkAttribute": { "type": "string", "minLength": 1 },
+        "linkAttributes": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "formSelectors": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } },
+        "iframeSelector": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

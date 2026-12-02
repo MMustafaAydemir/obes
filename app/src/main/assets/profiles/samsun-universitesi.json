@@ -1,0 +1,102 @@
+{
+  "id": "samsun-universitesi",
+  "name": "Samsun Üniversitesi",
+  "baseUrl": "https://obs.samsun.edu.tr",
+  "loginSuccessPath": "/oibs/std/index.aspx",
+  "sessionRefererPath": "/oibs/std/index.aspx?curOp=0",
+  "requiredSessionCookies": ["ASP.NET_SessionId"],
+  "diagnosticPaths": ["/oibs/start.aspx", "/oibs/std/start.aspx"],
+  "grading": {
+    "coefficients": {"AA": 4.0, "BA": 3.5, "BB": 3.0, "CB": 2.5, "CC": 2.0, "DC": 1.5, "DD": 1.0, "FD": 0.5, "FF": 0.0, "DZ": 0.0},
+    "thresholds": {"AA": 90, "BA": 85, "BB": 80, "CB": 75, "CC": 70, "DC": 65, "DD": 60, "FD": 50, "FF": 0},
+    "excluded": ["MU", "G", "YT", "YZ", "M"]
+  },
+  "login": {
+    "path": "/oibs/std/login.aspx",
+    "selectors": {
+      "expirySignature": "#tblLogin #txtParamT02[type=password]",
+      "expirySubmit": "#btnLogin"
+    }
+  },
+  "pages": {
+    "grades": {
+      "path": "/oibs/std/not_listesi_op.aspx",
+      "menu": {
+        "shellPath": "/oibs/std/index.aspx?curOp=0",
+        "linkSelector": "a[href*=not_listesi_op.aspx], a:matches((?iu)^\\s*Not (Listesi|Bilgisi|Görüntüleme)\\s*$), button:matches((?iu)^\\s*Not Listesi\\s*$)",
+        "linkAttributes": ["data-url", "data-href", "onclick"],
+        "iframeSelector": "iframe[src]:not([src='']):not([src='about:blank'])",
+        "formSelectors": { "form": "form[method=post]", "fields": "input[type=hidden][name], select[name]" }
+      },
+      "selectors": {
+        "contentSignature": "#grd_not_listesi, #cmbDonemler",
+        "form": "form#form1",
+        "fields": "input[type=hidden][name], select[name]",
+        "term": "#cmbDonemler option[selected]",
+        "termControl": "#cmbDonemler",
+        "table": "#grd_not_listesi",
+        "rows": "tr:has(> td:eq(8))",
+        "section": "td:eq(0)",
+        "code": "td:eq(1)",
+        "course": "td:eq(2)",
+        "result": "td:eq(3)",
+        "exams": "td:eq(4) > span",
+        "average": "td:eq(5)",
+        "letter": "td:eq(6)",
+        "status": "td:eq(7)"
+      }
+    },
+    "schedule": {
+      "path": "/oibs/std/std_time_table.aspx",
+      "menu": {
+        "shellPath": "/oibs/std/index.aspx?curOp=0",
+        "linkSelector": "a[href*=std_time_table.aspx], a:matches((?iu)^\\s*(Haftalık )?Ders Programı\\s*$), button:matches((?iu)^\\s*(Haftalık )?Ders Programı\\s*$)",
+        "linkAttributes": ["data-url", "data-href", "onclick"],
+        "iframeSelector": "iframe[src]:not([src='']):not([src='about:blank'])",
+        "formSelectors": { "form": "form[method=post]", "fields": "input[type=hidden][name], select[name]" }
+      },
+      "selectors": {
+        "contentSignature": "table.pivot-grid, #cmbDonemler",
+        "form": "form#form1",
+        "fields": "input[type=hidden][name], select[name]",
+        "term": "#cmbDonemler option[selected]",
+        "table": "table.pivot-grid",
+        "days": "th.pivot-header:not(.pivot-time)",
+        "rows": "tr:has(> td.pivot-time)",
+        "time": "td.pivot-time",
+        "cells": "td.pivot-cell",
+        "courses": ".course-info",
+        "code": ".course-code",
+        "course": ".course-name",
+        "room": ".course-room",
+        "instructor": ".course-instructor"
+      }
+    },
+    "attendance": {
+      "path": "/oibs/std/ders_yoklama_durum.aspx",
+      "menu": {
+        "shellPath": "/oibs/std/index.aspx?curOp=0",
+        "linkSelector": "a[href*=ders_yoklama_durum.aspx], a:matches((?iu)^\\s*(Devamsızlık( Durumu| Bilgisi)?|(Ders )?Yoklama Durumu)\\s*$), button:matches((?iu)^\\s*Devamsızlık( Durumu)?\\s*$)",
+        "linkAttributes": ["data-url", "data-href", "onclick"],
+        "iframeSelector": "iframe[src]:not([src='']):not([src='about:blank'])",
+        "formSelectors": { "form": "form[method=post]", "fields": "input[type=hidden][name], select[name]" }
+      },
+      "selectors": {
+        "contentSignature": "#grdGenel, #cmbDonemler",
+        "form": "form#form1",
+        "fields": "input[type=hidden][name], select[name]",
+        "term": "#cmbDonemler option[selected]",
+        "termControl": "#cmbDonemler",
+        "pageControl": "#grdGenel_cmb_PageSelector",
+        "table": "#grdGenel",
+        "rows": "tr:has(> td:eq(8))",
+        "section": "td:eq(0)",
+        "code": "td:eq(1)",
+        "course": "td:eq(2)",
+        "credits": "td:eq(4)",
+        "totals": "td:eq(7)",
+        "details": "td:eq(8) a[title]"
+      }
+    }
+  }
+}

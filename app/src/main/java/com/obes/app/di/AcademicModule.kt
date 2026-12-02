@@ -1,0 +1,25 @@
+package com.obes.app.di
+
+import com.obes.app.data.academic.AcademicSyncRepository
+import com.obes.app.data.academic.BundledDemoAcademicSource
+import com.obes.app.data.academic.ProlizObsAcademicSource
+import com.obes.app.data.academic.RoomAcademicCache
+import com.obes.app.domain.academic.AcademicRepository
+import com.obes.app.data.remote.reportSyncDiagnostic
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+internal object AcademicModule {
+    @Provides
+    @Singleton
+    fun provideAcademicRepository(
+        cache: RoomAcademicCache,
+        remote: ProlizObsAcademicSource,
+        demo: BundledDemoAcademicSource,
+    ): AcademicRepository = AcademicSyncRepository(cache, remote, demo, report = ::reportSyncDiagnostic)
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OBES</string>
+    <string name="student_information_system">Öğrenci Bilgi Sistemi</string>
+    <string name="settings">Ayarlar</string>
+    <string name="back">Geri</string>
+    <string name="amoled_theme">AMOLED tema</string>
+    <string name="profile_unavailable">Üniversite profili yüklenemedi.</string>
+</resources>

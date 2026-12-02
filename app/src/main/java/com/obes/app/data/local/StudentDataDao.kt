@@ -1,0 +1,76 @@
+package com.obes.app.data.local
+
+import androidx.room.Dao
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface StudentDataDao {
+    @Transaction
+    @Query("SELECT * FROM student_accounts WHERE id = :accountId")
+    fun observeSnapshot(accountId: String): Flow<AccountSnapshot?>
+
+    @Transaction
+    @Query("SELECT * FROM student_accounts WHERE id = :accountId")
+    suspend fun readSnapshot(accountId: String): AccountSnapshot?
+
+    @Query("SELECT * FROM student_accounts WHERE id = :accountId")
+    suspend fun readAccount(accountId: String): StudentAccountEntity?
+
+    @Query("DELETE FROM enrollments WHERE accountId = :accountId")
+    suspend fun deleteEnrollments(accountId: String)
+
+    @Query("DELETE FROM academic_terms WHERE accountId = :accountId")
+    suspend fun deleteTerms(accountId: String)
+
+    @Query("DELETE FROM schedule_slots WHERE enrollmentId IN (SELECT id FROM enrollments WHERE accountId = :accountId AND termKey = :term)")
+    suspend fun deleteSchedule(accountId: String, term: String)
+
+    @Query("DELETE FROM attendance WHERE enrollmentId IN (SELECT id FROM enrollments WHERE accountId = :accountId AND termKey IN (:terms))")
+    suspend fun deleteAttendance(accountId: String, terms: Set<String>)
+
+    @Upsert suspend fun upsertTerms(terms: List<AcademicTermEntity>)
+    @Query("SELECT * FROM student_accounts WHERE id = :accountId")
+    fun observeAccount(accountId: String): Flow<StudentAccountEntity?>
+
+    @Query("SELECT * FROM enrollments WHERE accountId = :accountId ORDER BY termKey, courseCode")
+    fun observeEnrollments(accountId: String): Flow<List<EnrollmentEntity>>
+
+    @Query(
+        """
+        SELECT grades.* FROM grades
+        JOIN enrollments ON enrollmentId = enrollments.id
+        WHERE accountId = :accountId
+        ORDER BY termKey, courseCode
+        """,
+    )
+    fun observeGrades(accountId: String): Flow<List<GradeEntity>>
+
+    @Query(
+        """
+        SELECT schedule_slots.* FROM schedule_slots
+        JOIN enrollments ON enrollmentId = enrollments.id
+        WHERE accountId = :accountId AND termKey = :termKey
+        ORDER BY dayOfWeek, startMinuteOfDay
+        """,
+    )
+    fun observeSchedule(accountId: String, termKey: String): Flow<List<ScheduleSlotEntity>>
+
+    @Query(
+        """
+        SELECT attendance.* FROM attendance
+        JOIN enrollments ON enrollmentId = enrollments.id
+        WHERE accountId = :accountId AND termKey = :termKey
+        ORDER BY courseCode, component
+        """,
+    )
+    fun observeAttendance(accountId: String, termKey: String): Flow<List<AttendanceEntity>>
+
+    @Upsert suspend fun upsertAccount(account: StudentAccountEntity)
+    @Upsert suspend fun upsertEnrollments(enrollments: List<EnrollmentEntity>)
+    @Upsert suspend fun upsertGrades(grades: List<GradeEntity>)
+    @Upsert suspend fun upsertSchedule(slots: List<ScheduleSlotEntity>)
+    @Upsert suspend fun upsertAttendance(attendance: List<AttendanceEntity>)
+}
