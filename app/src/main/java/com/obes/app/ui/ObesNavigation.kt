@@ -5,6 +5,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +58,7 @@ fun ObesNavigation(gradeDestinations: Flow<Unit>, viewModel: ObesViewModel = hil
             composable("login") { LoginScreen(state, viewModel, notices) }
             composable("home") { AcademicHome(state, viewModel, notices) }
             composable("browser") {
-                state.profile?.let { profile ->
+                state.loginProfile?.let { profile ->
                     ObsBrowserScreen(profile, state.busy, notices, { navigator.popBackStack() }) { url, userAgent, completed ->
                         viewModel.signIn(profile, url, userAgent, completed)
                     }
@@ -71,6 +72,8 @@ fun ObesNavigation(gradeDestinations: Flow<Unit>, viewModel: ObesViewModel = hil
 @Composable
 private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: SnackbarHostState) {
     val demo = state.preferences.active is StudyAccount.Demo
+    val recovery by viewModel.quickReAuth.collectAsStateWithLifecycle()
+    val academicTab = state.controls.tab != ObesTab.SETTINGS
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -84,6 +87,11 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
                     }
                 },
                 actions = {
+                    if (academicTab && state.controls.tab != ObesTab.SUMMARY) {
+                        IconButton(onClick = viewModel::refresh, enabled = !state.busy) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Yenile")
+                        }
+                    }
                     if (demo) {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer,
@@ -116,24 +124,36 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             if (!demo && state.cached.sync.session == SessionStatus.EXPIRED) {
-                Surface(color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    onClick = viewModel::recoverExpiredSession, enabled = !state.busy,
+                    color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.fillMaxWidth().named("Oturum süresi doldu. Yeniden giriş"),
+                ) {
+                    Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
                         Text("Oturum süresi doldu", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                        TextButton(onClick = viewModel::openBrowser, enabled = !state.busy) { Text("Yeniden giriş") }
+                        Text("Yeniden giriş", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
-            Box(Modifier.weight(1f)) {
+            if (academicTab) PullToRefreshBox(
+                isRefreshing = state.busy, onRefresh = viewModel::refresh,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
                 when (state.controls.tab) {
                     ObesTab.SUMMARY -> DashboardScreen(state, viewModel)
                     ObesTab.GRADES -> GradesScreen(state, viewModel)
                     ObesTab.SCHEDULE -> ScheduleScreen(state.cached.data.schedule, state.cached.data.courses)
                     ObesTab.ATTENDANCE -> AttendanceScreen(state, viewModel)
-                    ObesTab.SETTINGS -> SettingsScreen(state, viewModel)
+                    ObesTab.SETTINGS -> Unit
                 }
+            } else {
+                SettingsScreen(state, viewModel)
             }
         }
+    }
+    if (!demo) recovery?.let {
+        QuickReAuthBottomSheet(it, viewModel::reloadQuickChallenge, viewModel::verifyQuickReAuth, viewModel::dismissQuickReAuth)
     }
 }
 

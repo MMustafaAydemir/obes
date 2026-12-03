@@ -1,21 +1,33 @@
 package com.obes.app.ui
 
+import androidx.lifecycle.viewModelScope
 import com.obes.app.data.profile.LocalPreferencesStore
 import com.obes.app.data.remote.ObsClientFactory
 import com.obes.app.data.remote.WebFormsPage
 import com.obes.app.data.remote.WebFormsPostBackClient
+import com.obes.app.data.remote.ProlizDirectLoginClient
+import com.obes.app.data.remote.NativeLoginAttempt
+import com.obes.app.data.remote.InvalidChallengeException
+import com.obes.app.data.remote.InvalidCredentialsException
+import com.obes.app.data.remote.NativeLoginException
+import com.obes.app.data.remote.NativeLoginFailure
+import com.obes.app.data.remote.reportSyncDiagnostic
 import com.obes.app.data.samsunProfile
 import com.obes.app.data.session.ObsCookieStore
 import com.obes.app.data.session.PersistentCookieJar
+import com.obes.app.data.session.EncryptedCredentialStore
+import com.obes.app.data.session.NativeSessionRenewal
 import com.obes.app.data.session.WebViewCookieImporter
 import com.obes.app.domain.academic.*
 import com.obes.app.domain.profile.LocalPreferences
 import com.obes.app.domain.profile.ThemeMode
 import com.obes.app.domain.profile.UniversityProfiles
 import io.mockk.*
+import java.net.UnknownHostException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
@@ -40,6 +52,10 @@ class ObesViewModelTest {
     private val importer = mockk<WebViewCookieImporter>()
     private val cookieStore = mockk<ObsCookieStore>()
     private val clients = mockk<ObsClientFactory>()
+    private val direct = mockk<ProlizDirectLoginClient>()
+    private val credentials = mockk<EncryptedCredentialStore>(relaxed = true)
+    private val renewal = mockk<NativeSessionRenewal>()
+    private var createdModel: ObesViewModel? = null
 
     @Test
     fun `demo mode presents its own snapshot then returns to the prior Room account`() = runTest {
@@ -61,7 +77,7 @@ class ObesViewModelTest {
             assertEquals(actual, viewModel.state.value.cached.data)
             coVerify(exactly = 0) { repo.refresh(any(), any(), any()) }
         } finally {
-            Dispatchers.resetMain()
+            releaseModel()
         }
     }
 
@@ -92,7 +108,7 @@ class ObesViewModelTest {
             runCurrent()
             assertTrue(viewModel.state.value.controls.predictions.predictions.isEmpty())
         } finally {
-            Dispatchers.resetMain()
+            releaseModel()
         }
     }
 
@@ -112,7 +128,7 @@ class ObesViewModelTest {
             assertEquals(ObesTab.GRADES, viewModel.state.value.controls.tab)
             assertEquals(listOf(ObesEvent.ShowHome), navigation)
         } finally {
-            Dispatchers.resetMain()
+            releaseModel()
         }
     }
 
@@ -159,11 +175,217 @@ class ObesViewModelTest {
             runCurrent()
             coVerify(exactly = 1) { repo.markSignedIn(any()) }
         } finally {
-            Dispatchers.resetMain()
+            releaseModel()
         }
     }
 
+    @Test
+    fun `rejected security code loads a fresh image without resubmitting credentials`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val attempt = mockk<NativeLoginAttempt>()
+            val fresh = mockk<NativeLoginAttempt>()
+            every { attempt.profile } returns profile
+            every { attempt.image } returns byteArrayOf(1)
+            every { fresh.image } returns byteArrayOf(2)
+            coEvery { direct.prepare(profile) } returnsMany listOf(attempt, fresh)
+            coEvery { direct.signIn(attempt, any(), "fixture-user", "fixture-password", "fixture-code") } throws InvalidChallengeException()
+            val viewModel = model()
+            runCurrent()
+            viewModel.loadNativeChallenge()
+            runCurrent()
+            viewModel.signInNative("fixture-user", "fixture-password", "fixture-code", remember = false)
+            runCurrent()
+            assertArrayEquals(byteArrayOf(2), viewModel.nativeLogin.value.image)
+            assertTrue(viewModel.nativeLogin.value.error.orEmpty().contains("Yeni görsel"))
+            assertEquals(actual, viewModel.state.value.cached.data)
+            coVerify(exactly = 2) { direct.prepare(profile) }
+            coVerify(exactly = 1) { direct.signIn(any(), any(), any(), any(), any()) }
+            coVerify(exactly = 0) { credentials.rememberIfAllowed(any(), any(), any(), any()) }
+        } finally {
+            releaseModel()
+        }
+    }
+
+    @Test
+    fun `an unavailable login image shows a technical code and allows a fresh attempt`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val logger = "com.obes.app.data.remote.SyncDiagnosticLogKt"
+        mockkStatic(logger)
+        try {
+            every { reportSyncDiagnostic(any()) } just Runs
+            val replacement = challenge(7)
+            coEvery { direct.prepare(profile) } throws NativeLoginException(NativeLoginFailure.CAPTCHA_UNAVAILABLE) andThen replacement
+            val vm = model()
+            runCurrent()
+            vm.loadNativeChallenge()
+            runCurrent()
+            val error = vm.nativeLogin.value.error.orEmpty()
+            assertTrue(error.contains("INTERACTIVE_CAPTCHA_UNAVAILABLE"))
+            assertFalse(error.contains("tarayıcı üzerinden giriş gerektiriyor"))
+            verify(exactly = 1) { reportSyncDiagnostic(match { it.code.value == "INTERACTIVE_CAPTCHA_UNAVAILABLE" }) }
+            vm.loadNativeChallenge()
+            runCurrent()
+            assertArrayEquals(byteArrayOf(7), vm.nativeLogin.value.image)
+            assertNull(vm.nativeLogin.value.error)
+            coVerify(exactly = 2) { direct.prepare(profile) }
+        } finally {
+            unmockkStatic(logger)
+            releaseModel()
+        }
+    }
+
+    @Test
+    fun `an expired manual refresh opens quick reauthentication without changing tabs`() = recoveryTest { vm, events ->
+        coEvery { repo.refresh(real, profile, SyncTrigger.MANUAL) } returns SyncResult.SessionExpired
+        coEvery { renewal.prepare(profile) } returns challenge(1)
+        vm.selectTab(ObesTab.ATTENDANCE)
+        vm.refresh()
+        runCurrent()
+        assertArrayEquals(byteArrayOf(1), vm.quickReAuth.value?.image)
+        assertEquals(QuickReAuthPhase.READY, vm.quickReAuth.value?.phase)
+        assertEquals(ObesTab.ATTENDANCE, vm.state.value.controls.tab)
+        assertEquals(actual, vm.state.value.cached.data)
+        assertTrue(events.isEmpty())
+        coVerify(exactly = 0) { renewal.renew(any(), any(), any()) }
+    }
+
+    @Test
+    fun `renewal closes the sheet and resumes the original account sync without manual cooldown`() = recoveryTest { vm, events ->
+        val first = challenge(1)
+        val resumed = actual.copy(termLabels = mapOf(id.term to "Güncel dönem"))
+        coEvery { renewal.prepare(profile) } returns first
+        coEvery { renewal.renew(real, first, "1234") } returns true
+        coEvery { repo.resumeAfterSignIn(real, profile) } coAnswers {
+            assertNull(vm.quickReAuth.value)
+            cache.value = CachedAcademics(resumed, SyncStatus(session = SessionStatus.ACTIVE))
+            SyncResult.Updated(emptyList())
+        }
+        preferences.value = preferences.value.copy(expiryNoticeAccountId = real.localId)
+        vm.selectTab(ObesTab.SCHEDULE)
+        vm.recoverExpiredSession()
+        runCurrent()
+        vm.verifyQuickReAuth("1234")
+        runCurrent()
+        assertNull(vm.quickReAuth.value)
+        assertEquals(real, vm.state.value.preferences.active)
+        assertEquals(ObesTab.SCHEDULE, vm.state.value.controls.tab)
+        assertEquals(resumed, vm.state.value.cached.data)
+        assertNull(preferences.value.expiryNoticeAccountId)
+        assertEquals(listOf(ObesEvent.Message("Veriler güncellendi.")), events)
+        coVerify(exactly = 1) { repo.resumeAfterSignIn(real, profile) }
+        coVerify(exactly = 0) { repo.refresh(any(), any(), any()) }
+    }
+
+    @Test
+    fun `wrong CAPTCHA keeps the sheet open and fetches one fresh image`() = recoveryTest { vm, events ->
+        val first = challenge(1)
+        coEvery { renewal.prepare(profile) } returnsMany listOf(first, challenge(2))
+        coEvery { renewal.renew(real, first, "1234") } throws InvalidChallengeException()
+        vm.recoverExpiredSession()
+        runCurrent()
+        vm.verifyQuickReAuth("1234")
+        runCurrent()
+        assertArrayEquals(byteArrayOf(2), vm.quickReAuth.value?.image)
+        assertTrue(vm.quickReAuth.value?.error.orEmpty().contains("Güvenlik kodu hatalı"))
+        assertTrue(events.isEmpty())
+        coVerify(exactly = 2) { renewal.prepare(profile) }
+        coVerify(exactly = 1) { renewal.renew(any(), any(), any()) }
+        coVerify(exactly = 0) { repo.resumeAfterSignIn(any(), any()) }
+    }
+
+    @Test
+    fun `invalid saved credentials close the sheet and redirect while preserving cached data`() = recoveryTest { vm, events ->
+        val first = challenge(1)
+        coEvery { renewal.prepare(profile) } returns first
+        coEvery { renewal.renew(real, first, "1234") } throws InvalidCredentialsException()
+        vm.recoverExpiredSession()
+        runCurrent()
+        vm.verifyQuickReAuth("1234")
+        runCurrent()
+        assertNull(vm.quickReAuth.value)
+        assertEquals(ObesEvent.ShowLogin, events.first())
+        assertTrue((events.last() as ObesEvent.Message).text.contains("artık geçerli değil"))
+        assertEquals(actual, vm.state.value.cached.data)
+        coVerify(exactly = 0) { repo.clearCache(any()) }
+    }
+
+    @Test
+    fun `manual refresh without saved credentials opens native login without fetching a CAPTCHA`() = recoveryTest { vm, events ->
+        coEvery { repo.refresh(real, profile, SyncTrigger.MANUAL) } returns SyncResult.SessionExpired
+        coEvery { renewal.isAvailable(real, profile) } returns false
+        vm.refresh()
+        runCurrent()
+        assertNull(vm.quickReAuth.value)
+        assertEquals(listOf(ObesEvent.ShowLogin), events)
+        coVerify(exactly = 0) { renewal.prepare(any()) }
+    }
+
+    @Test
+    fun `demo refresh and an expiry banner action never open the sheet`() = recoveryTest { vm, events ->
+        vm.enterDemo()
+        runCurrent()
+        events.clear()
+        vm.refresh()
+        vm.recoverExpiredSession()
+        runCurrent()
+        assertNull(vm.quickReAuth.value)
+        assertEquals(demo, vm.state.value.preferences.active)
+        assertEquals(listOf(ObesEvent.Message("Demo verileri yenilendi.")), events)
+        coVerify(exactly = 0) { renewal.isAvailable(any(), any()) }
+        coVerify(exactly = 0) { repo.refresh(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a network failure and dismissal preserve the expired session banner and cache`() = recoveryTest { vm, events ->
+        val logger = "com.obes.app.data.remote.SyncDiagnosticLogKt"
+        mockkStatic(logger)
+        try {
+            every { reportSyncDiagnostic(any()) } just Runs
+            val first = challenge(1)
+            coEvery { renewal.prepare(profile) } returns first
+            coEvery { renewal.renew(real, first, "1234") } throws UnknownHostException("unpublished host detail")
+            vm.recoverExpiredSession()
+            runCurrent()
+            vm.verifyQuickReAuth("1234")
+            runCurrent()
+            assertTrue(vm.quickReAuth.value?.error.orEmpty().contains("DNS_OR_OFFLINE"))
+            assertFalse(vm.quickReAuth.value?.error.orEmpty().contains("unpublished host detail"))
+            verify(exactly = 1) { reportSyncDiagnostic(match { "unpublished host detail" !in it.line() }) }
+            vm.dismissQuickReAuth()
+            runCurrent()
+            assertNull(vm.quickReAuth.value)
+            assertEquals(SessionStatus.EXPIRED, vm.state.value.cached.sync.session)
+            assertEquals(actual, vm.state.value.cached.data)
+            assertTrue(events.isEmpty())
+            coVerify(exactly = 0) { repo.resumeAfterSignIn(any(), any()) }
+        } finally {
+            unmockkStatic(logger)
+        }
+    }
+
+    private fun recoveryTest(block: suspend TestScope.(ObesViewModel, MutableList<ObesEvent>) -> Unit) = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            cache.value = CachedAcademics(actual, SyncStatus(session = SessionStatus.EXPIRED, manualRetryAt = 30_000))
+            coEvery { renewal.isAvailable(real, profile) } returns true
+            val vm = model()
+            val events = mutableListOf<ObesEvent>()
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.events.collect { events += it } }
+            runCurrent()
+            block(vm, events)
+        } finally {
+            releaseModel()
+        }
+    }
+
+    private fun challenge(pixel: Byte): NativeLoginAttempt = mockk {
+        every { profile } returns this@ObesViewModelTest.profile
+        every { image } returns byteArrayOf(pixel)
+    }
+
     private fun model(): ObesViewModel {
+        every { credentials.hasCredentials } returns flowOf(false)
         every { repo.observe(any()) } returns flowOf(CachedAcademics())
         every { repo.observe(real) } returns cache
         every { repo.observe(demo) } returns flowOf(CachedAcademics())
@@ -173,6 +395,12 @@ class ObesViewModelTest {
         coEvery { store.update(any()) } coAnswers { preferences.value = firstArg<(LocalPreferences) -> LocalPreferences>()(preferences.value) }
         return ObesViewModel(object : UniversityProfiles {
             override suspend fun load() = listOf(profile)
-        }, repo, store, importer, cookieStore, clients)
+        }, repo, store, importer, cookieStore, clients, direct, credentials, renewal).also { createdModel = it }
+    }
+
+    private fun TestScope.releaseModel() {
+        createdModel?.viewModelScope?.cancel()
+        runCurrent()
+        Dispatchers.resetMain()
     }
 }

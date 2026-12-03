@@ -11,7 +11,7 @@ OBES, Proliz tabanlı öğrenci bilgi sistemleri için çevrimdışı kullanıla
 
 ## Mahremiyet
 
-OBES local-first çalışır. Akademik veriler Room'da, oturum çerezleri Android Keystore destekli Tink ile şifrelenmiş DataStore'da saklanır. Oturum WebView üzerinden açılır. Uygulama parolanızı saklamaz. OBS istekleri cihazdan üniversitenin sistemine gider. Üniversitenin giriş akışı kendi kimlik sağlayıcılarına yönlendirebilir. OBES'in ayrı bir sunucusu, analitiği veya telemetrisi yoktur. Demo modu internet ya da hesap gerektirmez.
+OBES local-first çalışır. Akademik veriler Room'da, oturum çerezleri Android Keystore destekli Tink ile şifrelenmiş DataStore'da saklanır. Samsun Üniversitesi profilinde güvenlik görselini yanıtlayarak uygulama içinden giriş yapabilirsiniz. WebView, e-Devlet ve üniversitenin diğer kimlik sağlayıcıları için kullanılabilir. Giriş bilgilerini cihazda şifreli saklama varsayılan olarak kapalıdır ve açık onay gerektirir. Bu seçeneği açarsanız oturum süresi dolduğunda güvenlik kodunu girerek bulunduğunuz ekranda eşitlemeye devam edebilirsiniz. Ayarlar'dan kayıtlı bilgileri silebilirsiniz. OBS istekleri cihazdan üniversitenin sistemine gider. OBES'in ayrı bir sunucusu, analitiği veya telemetrisi yoktur. Demo modu internet ya da hesap gerektirmez.
 
 ## Üniversite profilleri
 

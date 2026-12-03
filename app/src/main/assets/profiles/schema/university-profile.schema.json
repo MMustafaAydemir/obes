@@ -13,6 +13,29 @@
     "sessionRefererPath": { "type": "string", "pattern": "^/(?!/)[^#]*$" },
     "requiredSessionCookies": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
     "diagnosticPaths": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^/(?!/)[^#]*$" } },
+    "nativeLogin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["formSelector", "hiddenFieldsSelector", "requiredHiddenFields", "usernameField", "passwordField", "challengeField", "challengeImageSelector", "challengeImagePath", "submitSelector", "eventTarget", "invalidCredentialsSelector", "invalidChallengeSelector"],
+      "properties": {
+        "formSelector": { "type": "string", "minLength": 1 },
+        "hiddenFieldsSelector": { "type": "string", "minLength": 1 },
+        "requiredHiddenFields": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "usernameField": { "type": "string", "minLength": 1 },
+        "passwordField": { "type": "string", "minLength": 1 },
+        "passwordCopyField": { "type": "string", "minLength": 1 },
+        "additionalInputFields": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "challengeField": { "type": "string", "minLength": 1 },
+        "challengeImageSelector": { "type": "string", "minLength": 1 },
+        "challengeImagePath": { "type": "string", "pattern": "^/(?!/)[^#]*$" },
+        "submitSelector": { "type": "string", "minLength": 1 },
+        "eventTarget": { "type": "string", "minLength": 1 },
+        "invalidCredentialsSelector": { "type": "string", "minLength": 1 },
+        "invalidChallengeSelector": { "type": "string", "minLength": 1 },
+        "rejectionSelector": { "type": "string", "minLength": 1 },
+        "redirectPaths": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^/(?!/)[^#]*$" } }
+      }
+    },
     "grading": {
       "type": "object",
       "additionalProperties": false,

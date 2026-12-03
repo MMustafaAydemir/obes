@@ -7,6 +7,8 @@ import androidx.room.Room
 import com.obes.app.data.local.ObesDatabase
 import com.obes.app.data.local.StudentDataDao
 import com.obes.app.data.session.EncryptedSessionSerializer
+import com.obes.app.data.session.EncryptedCredentialSerializer
+import com.obes.app.data.session.EncryptedCredentialStore
 import com.obes.app.data.session.SessionState
 import dagger.Module
 import dagger.Provides
@@ -33,4 +35,14 @@ object StorageModule {
             serializer = EncryptedSessionSerializer(),
             produceFile = { context.noBackupFilesDir.resolve("obs-sessions.dat") },
         )
+
+    @Provides
+    @Singleton
+    fun provideCredentials(@ApplicationContext context: Context): EncryptedCredentialStore {
+        val serializer = EncryptedCredentialSerializer()
+        return EncryptedCredentialStore(DataStoreFactory.create(
+            serializer = serializer,
+            produceFile = { context.noBackupFilesDir.resolve("obs-credentials.dat") },
+        ), serializer)
+    }
 }

@@ -27,7 +27,8 @@ OBES, Proliz tabanlı öğrenci bilgi sistemleri için Android istemcisidir. Faz
 
 ## Oturum, ağ ve gizlilik
 
-- OBS girişini gömülü Android WebView içinde yürüt. Şifreleri saklama, loglama veya paylaşma. Başarılı girişte `CookieManager` üzerinden OBS oturum çerezlerini al, Android Keystore destekli Tink ile şifreleyerek DataStore'da sakla ve OkHttp'ye `PersistentCookieJar` ile aktar. Aktarım tamamlandığında giriş WebView'ını temizleyip kapat.
+- OBS için native Compose girişini sun. Güvenlik kodunu kullanıcı girer. Etkileşimli giriş veya kimlik sağlayıcı yönlendirmelerinde gömülü WebView kullan. Başarılı oturum çerezlerini Android Keystore destekli Tink ile şifreleyerek DataStore'da sakla ve OkHttp'de `PersistentCookieJar` üzerinden kullan. WebView oturumu doğrulanıp aktarılınca WebView'ı temizleyip kapat.
+- Şifreler düz metin olarak asla saklanmaz ve loglanmaz. Kullanıcı adı ve şifre yalnızca kullanıcının açık onayıyla Android Keystore ve Google Tink kullanılarak cihazda şifreli tutulabilir. Kullanıcı adı, şifre, güvenlik kodu ve giriş POST gövdesini debug dahil hiçbir loga yazma. Oturum kapandığında veya kullanıcı istediğinde kayıtlı kimlik bilgilerini sil.
 - `WebFormsPostBackClient` sayfanın WebForms alanlarını yönetir. `SessionExpiryInterceptor` girişe 302 yönlendirmesini ve giriş DOM imzasını algılar, `SessionExpiredException` üretir.
 - Uygulamanın ağ trafiği cihazdan doğrudan seçilen üniversitenin OBS'sine gider. WebView, üniversitenin giriş akışının gerektirdiği kimlik sağlayıcısına yönlendirmeyi destekler. Harici backend, aracı API, analitik ve telemetri ekleme.
 - Manifest'te `android:usesCleartextTraffic="false"` ve `android:allowBackup="false"` kullan. Uygulama loglarında çerez, T.C. kimlik numarası, öğrenci numarası ve ad-soyadı maskele. Release uygulama loglamasını kapat.

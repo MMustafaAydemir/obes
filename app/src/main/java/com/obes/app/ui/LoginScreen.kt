@@ -14,8 +14,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -24,41 +22,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.obes.app.domain.profile.UniversityProfile
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
-
-@Composable
-fun LoginScreen(state: ObesUiState, viewModel: ObesViewModel, notices: SnackbarHostState) {
-    Scaffold(snackbarHost = { SnackbarHost(notices) }, containerColor = MaterialTheme.colorScheme.background) { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
-                .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
-        ) {
-            Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
-                Column(Modifier.fillMaxWidth().padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text("OBES", style = MaterialTheme.typography.displaySmall)
-                    Text("Öğrenci Bilgi Sistemi", style = MaterialTheme.typography.titleMedium)
-                    Text("Notlarınıza, ders programınıza ve devamsızlık durumunuza tek yerden ulaşın.",
-                        style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Üniversite", style = MaterialTheme.typography.titleMedium)
-                if (state.profiles.isEmpty()) Text("Üniversite profili yüklenemedi.")
-                else ChoiceMenu("Üniversite seç", state.profile?.name.orEmpty(),
-                    state.profiles.map { it.id to it.name }, viewModel::selectProfile)
-                Button(onClick = viewModel::openBrowser, enabled = state.profile != null && !state.busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("OBS’ye giriş yap") }
-                OutlinedButton(onClick = { viewModel.enterDemo() }, enabled = state.profile != null && !state.busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                    Text("Demo Modu ile İncele")
-                }
-                Text("Demo için internet veya OBS hesabı gerekmez.", style = MaterialTheme.typography.bodySmall)
-                if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-        }
-    }
-}
 
 internal fun UniversityProfile.isLoginDestination(value: String): Boolean {
     val target = value.toHttpUrlOrNull() ?: return false

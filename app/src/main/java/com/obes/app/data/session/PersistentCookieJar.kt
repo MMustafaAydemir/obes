@@ -46,6 +46,12 @@ class PersistentCookieJar internal constructor(
         persistence.update { StoredObsSession() }
     }
 
+    internal suspend fun importSession(source: PersistentCookieJar, userAgent: String) {
+        require(origin.hasSameOrigin(source.origin))
+        val current = source.persistence.read().copy(userAgent = userAgent)
+        persistence.update { current }
+    }
+
     internal fun userAgent(): String? = runBlocking { persistence.read().userAgent }
 
     internal suspend fun importWebViewHeaders(

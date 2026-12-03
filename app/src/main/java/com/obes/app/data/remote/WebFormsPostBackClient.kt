@@ -7,16 +7,10 @@ import com.obes.app.domain.profile.ObsMenuRoute
 import com.obes.app.domain.profile.ObsPage
 import com.obes.app.domain.profile.UniversityProfile
 import java.io.IOException
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
-import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
@@ -86,10 +80,7 @@ class WebFormsPostBackClient internal constructor(
             "__EVENTTARGET" to eventTarget,
             "__EVENTARGUMENT" to eventArgument,
         )
-        val body = FormBody.Builder().apply {
-            fields.filter { it.first !in overrides }.forEach { (name, value) -> add(name, value) }
-            overrides.forEach { (name, value) -> add(name, value) }
-        }.build()
+        val body = webFormsBody(fields, overrides)
         val result = exchange(Request.Builder().url(destination).post(body).build())
         return WebFormsPage(result.html, result.url, page.definition)
     }
@@ -196,30 +187,13 @@ class WebFormsPostBackClient internal constructor(
         throw ObsAccessException(SyncErrorCode.NETWORK_IO, ObsRequestTrace(initial.url, request.url))
     }
 
-    private suspend fun fetch(request: Request): HtmlResponse = suspendCancellableCoroutine { pending ->
-        val call = calls.newCall(request)
-        pending.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                pending.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                try {
-                    val page = response.use {
-                        HtmlResponse(
-                            code = it.code,
-                            location = it.header("Location"),
-                            url = it.request.url,
-                            html = if (it.isSuccessful) it.body?.string().orEmpty() else "",
-                        )
-                    }
-                    pending.resume(page)
-                } catch (failure: IOException) {
-                    pending.resumeWithException(failure)
-                }
-            }
-        })
+    private suspend fun fetch(request: Request): HtmlResponse = calls.readResponse(request) {
+        HtmlResponse(
+            code = it.code,
+            location = it.header("Location"),
+            url = it.request.url,
+            html = if (it.isSuccessful) it.body?.string().orEmpty() else "",
+        )
     }
 
     private class HtmlResponse(

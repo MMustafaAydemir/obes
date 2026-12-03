@@ -15,6 +15,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import okhttp3.Request
 
 @Singleton
 class ObsClientFactory @Inject constructor(
@@ -26,11 +27,24 @@ class ObsClientFactory @Inject constructor(
 
     fun create(profile: UniversityProfile, accountId: String): WebFormsPostBackClient {
         val jar = cookies.open(profile, accountId)
+        return authenticated(profile, jar)
+    }
+
+    internal fun authenticated(profile: UniversityProfile, jar: PersistentCookieJar): WebFormsPostBackClient {
         val client = http.newBuilder().cookieJar(jar)
             .addInterceptor(ObsBrowserHeaders(profile, jar) { defaultAgent })
             .addInterceptor(SessionExpiryInterceptor(profile))
             .build()
         return WebFormsPostBackClient(profile, client)
+    }
+
+    internal fun nativeLogin(profile: UniversityProfile, jar: PersistentCookieJar): NativeLoginTransport {
+        val agent = defaultAgent
+        val client = http.newBuilder().cookieJar(jar).addInterceptor { chain ->
+            val request = chain.request()
+            chain.proceed(browserRequest(request, agent, request.header("Referer") ?: profile.loginUrl))
+        }.build()
+        return NativeLoginTransport(client, agent)
     }
 }
 
@@ -53,14 +67,17 @@ internal class ObsBrowserHeaders(
                 throw ObsAccessException(SyncErrorCode.COOKIE_MISSING, ObsRequestTrace(request.url))
             }
         }
-        val browser = request.newBuilder()
-            .header("User-Agent", cookies.userAgent() ?: defaultAgent())
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "tr-TR,tr;q=0.9")
-        referer?.let { browser.header("Referer", it.toString()) }
-        return chain.proceed(browser.build())
+        return chain.proceed(browserRequest(request, cookies.userAgent() ?: defaultAgent(), referer?.toString()))
     }
 }
+
+private fun browserRequest(request: Request, userAgent: String, referer: String?): Request =
+    request.newBuilder()
+        .header("User-Agent", userAgent)
+        .header("Accept", request.header("Accept") ?: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Accept-Language", "tr-TR,tr;q=0.9")
+        .apply { referer?.let { header("Referer", it) } }
+        .build()
 
 internal fun obsHttpClient(): OkHttpClient {
     val limiter = PoliteRequestLimiter()

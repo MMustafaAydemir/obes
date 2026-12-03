@@ -62,6 +62,14 @@ internal class AcademicSyncRepository(
         active.computeIfAbsent(account) { Mutex() }.withLock { cache.setSession(account, SessionStatus.ACTIVE) }
     }
 
+    override suspend fun resumeAfterSignIn(account: StudyAccount.Real, profile: UniversityProfile): SyncResult {
+        require(account.profileId == profile.id)
+        return active.computeIfAbsent(account) { Mutex() }.withLock {
+            cache.setSession(account, SessionStatus.ACTIVE)
+            refreshLocked(account, profile, SyncTrigger.BACKGROUND)
+        }
+    }
+
     override suspend fun clearCache(account: StudyAccount) {
         active.computeIfAbsent(account) { Mutex() }.withLock { cache.clear(account) }
     }
@@ -74,31 +82,39 @@ internal class AcademicSyncRepository(
         require(account.profileId == profile.id)
         val lock = active.computeIfAbsent(account) { Mutex() }
         if (!lock.tryLock()) return SyncResult.InProgress
-        try {
-            if (cache.status(account).session == SessionStatus.EXPIRED) return SyncResult.SessionExpired
-            if (trigger == SyncTrigger.MANUAL) {
-                val started = now()
-                val remaining = cache.reserveManual(account, started, started + MANUAL_COOLDOWN_MS)
-                if (remaining > 0) return SyncResult.Cooldown(remaining)
-            }
-            val snapshot = try {
-                if (trigger == SyncTrigger.GRADE_CHECK) remote.fetchGrades(account, profile)
-                else remote.fetch(account, profile)
-            } catch (failure: SessionExpiredException) {
-                report(diagnoseSync(profile, failure))
-                cache.setSession(account, SessionStatus.EXPIRED)
-                return SyncResult.SessionExpired
-            } catch (failure: IOException) {
-                val diagnostic = diagnoseSync(profile, failure)
-                report(diagnostic)
-                if (diagnostic.code == SyncErrorCode.COOKIE_MISSING) {
-                    cache.setSession(account, SessionStatus.EXPIRED)
-                }
-                return SyncResult.Unavailable(diagnostic.code)
-            }
-            return SyncResult.Updated(cache.commit(account, snapshot, now()))
+        return try {
+            refreshLocked(account, profile, trigger)
         } finally {
             lock.unlock()
         }
+    }
+
+    private suspend fun refreshLocked(
+        account: StudyAccount.Real,
+        profile: UniversityProfile,
+        trigger: SyncTrigger,
+    ): SyncResult {
+        if (cache.status(account).session == SessionStatus.EXPIRED) return SyncResult.SessionExpired
+        if (trigger == SyncTrigger.MANUAL) {
+            val started = now()
+            val remaining = cache.reserveManual(account, started, started + MANUAL_COOLDOWN_MS)
+            if (remaining > 0) return SyncResult.Cooldown(remaining)
+        }
+        val snapshot = try {
+            if (trigger == SyncTrigger.GRADE_CHECK) remote.fetchGrades(account, profile)
+            else remote.fetch(account, profile)
+        } catch (failure: SessionExpiredException) {
+            report(diagnoseSync(profile, failure))
+            cache.setSession(account, SessionStatus.EXPIRED)
+            return SyncResult.SessionExpired
+        } catch (failure: IOException) {
+            val diagnostic = diagnoseSync(profile, failure)
+            report(diagnostic)
+            if (diagnostic.code == SyncErrorCode.COOKIE_MISSING) {
+                cache.setSession(account, SessionStatus.EXPIRED)
+            }
+            return SyncResult.Unavailable(diagnostic.code)
+        }
+        return SyncResult.Updated(cache.commit(account, snapshot, now()))
     }
 }

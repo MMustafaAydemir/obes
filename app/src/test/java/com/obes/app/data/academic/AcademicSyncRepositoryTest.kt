@@ -64,6 +64,26 @@ class AcademicSyncRepositoryTest {
     }
 
     @Test
+    fun `reauthentication resumes a full sync while preserving the original manual cooldown`() = runTest {
+        cache.commit(real, realSnapshot, time)
+        val updated = realSnapshot.copy(courses = listOf(course.copy(grade = PublishedGrade(letter = "AA"))))
+        var requests = 0
+        val repository = repository {
+            if (++requests == 1) throw SessionExpiredException()
+            updated
+        }
+        assertEquals(SyncResult.SessionExpired, repository.refresh(real, profile))
+        assertEquals(realSnapshot, repository.observe(real).first().data)
+        assertEquals(30_000L, repository.observe(real).first().sync.remainingCooldown(time))
+        assertTrue(repository.resumeAfterSignIn(real, profile) is SyncResult.Updated)
+        val state = repository.observe(real).first()
+        assertEquals(SessionStatus.ACTIVE, state.sync.session)
+        assertEquals(updated, state.data)
+        assertEquals(SyncResult.Cooldown(30_000), repository.refresh(real, profile))
+        assertEquals(2, requests)
+    }
+
+    @Test
     fun `manual cooldown reports remaining time and survives repository recreation`() = runTest {
         var requests = 0
         val remote = ObsAcademicSource { _, _ -> requests++; realSnapshot }

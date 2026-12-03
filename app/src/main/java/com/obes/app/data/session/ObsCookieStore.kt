@@ -5,6 +5,8 @@ import com.obes.app.domain.profile.UniversityProfile
 import java.io.IOException
 import javax.inject.Inject
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -17,6 +19,17 @@ class ObsCookieStore @Inject constructor(private val store: DataStore<SessionSta
     fun open(profile: UniversityProfile, accountId: String): PersistentCookieJar =
         PersistentCookieJar(profile.baseUrl.toHttpUrl(), persistence(profile, accountId))
 
+    internal fun openTemporary(profile: UniversityProfile): PersistentCookieJar =
+        PersistentCookieJar(profile.baseUrl.toHttpUrl(), object : CookiePersistence {
+            private val lock = Mutex()
+            private var state = StoredObsSession()
+
+            override suspend fun read(): StoredObsSession = lock.withLock { state }
+
+            override suspend fun update(transform: (StoredObsSession) -> StoredObsSession) {
+                lock.withLock { state = transform(state) }
+            }
+        })
     suspend fun hasSession(profile: UniversityProfile, accountId: String): Boolean {
         val url = (profile.sessionRefererPath?.let(profile::resolvePath) ?: profile.loginUrl).toHttpUrl()
         val names = open(profile, accountId).currentCookies(url).filter { it.value.isNotEmpty() }.map { it.name }

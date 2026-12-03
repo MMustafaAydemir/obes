@@ -52,6 +52,7 @@ interface AcademicRepository {
     fun observe(account: StudyAccount): Flow<CachedAcademics>
     suspend fun enableDemo(profile: UniversityProfile): StudyAccount.Demo
     suspend fun markSignedIn(account: StudyAccount.Real)
+    suspend fun resumeAfterSignIn(account: StudyAccount.Real, profile: UniversityProfile): SyncResult
     suspend fun clearCache(account: StudyAccount)
     suspend fun refresh(
         account: StudyAccount.Real,

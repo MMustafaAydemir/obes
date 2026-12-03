@@ -20,6 +20,7 @@ data class UniversityProfile(
     val sessionRefererPath: String? = null,
     val requiredSessionCookies: Set<String> = emptySet(),
     val diagnosticPaths: Set<String> = emptySet(),
+    val nativeLogin: NativeLoginForm? = null,
 ) {
     init {
         val base = URI.create(baseUrl)
@@ -33,6 +34,10 @@ data class UniversityProfile(
         loginSuccessPath?.let(::rootRelativePath)
         sessionRefererPath?.let(::rootRelativePath)
         diagnosticPaths.forEach(::rootRelativePath)
+        nativeLogin?.let { form ->
+            rootRelativePath(form.challengeImagePath)
+            form.redirectPaths.forEach(::rootRelativePath)
+        }
     }
 
     val loginUrl: String
@@ -43,6 +48,26 @@ data class UniversityProfile(
     fun resolvePath(path: String): String =
         URI.create(baseUrl).resolve(rootRelativePath(path)).toASCIIString()
 }
+
+@Serializable
+data class NativeLoginForm(
+    val formSelector: String,
+    val hiddenFieldsSelector: String,
+    val requiredHiddenFields: Set<String>,
+    val usernameField: String,
+    val passwordField: String,
+    val challengeField: String,
+    val challengeImageSelector: String,
+    val challengeImagePath: String,
+    val submitSelector: String,
+    val eventTarget: String,
+    val invalidCredentialsSelector: String,
+    val invalidChallengeSelector: String,
+    val passwordCopyField: String? = null,
+    val additionalInputFields: Set<String> = emptySet(),
+    val rejectionSelector: String? = null,
+    val redirectPaths: Set<String> = emptySet(),
+)
 
 @Serializable
 data class ObsPage(

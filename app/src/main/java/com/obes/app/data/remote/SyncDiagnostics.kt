@@ -36,10 +36,14 @@ internal data class SyncDiagnostic(
 internal fun diagnoseSync(profile: UniversityProfile, failure: IOException): SyncDiagnostic {
     val access = failure as? ObsAccessException
     val transport = (access?.cause as? IOException) ?: failure
-    val trace = access?.trace ?: (failure as? SessionExpiredException)?.trace
+    val trace = access?.trace ?: (failure as? SessionExpiredException)?.trace ?: (failure as? NativeLoginException)?.trace
     val code = access?.code ?: classifySyncError(failure)
     val allowedPaths = buildList {
         add(profile.loginUrl)
+        profile.nativeLogin?.let { form ->
+            add(profile.resolvePath(form.challengeImagePath))
+            form.redirectPaths.forEach { add(profile.resolvePath(it)) }
+        }
         profile.loginSuccessPath?.let { add(profile.resolvePath(it)) }
         profile.sessionRefererPath?.let { add(profile.resolvePath(it)) }
         for (page in profile.pages.values) {
@@ -52,7 +56,7 @@ internal fun diagnoseSync(profile: UniversityProfile, failure: IOException): Syn
 
     fun path(url: HttpUrl?): String? {
         if (url == null) return null
-        val allowed = origin.host == url.host && url.encodedPath.lowercase() in allowedPaths
+        val allowed = origin.hasSameOrigin(url) && url.encodedPath.lowercase() in allowedPaths
         return if (allowed) url.encodedPath else "/[redacted]"
     }
 
@@ -61,6 +65,7 @@ internal fun diagnoseSync(profile: UniversityProfile, failure: IOException): Syn
 
 internal fun classifySyncError(failure: IOException): SyncErrorCode = when (failure) {
     is ObsAccessException -> failure.code
+    is NativeLoginException -> failure.reason.code
     is SessionExpiredException -> SyncErrorCode.SESSION_EXPIRED
     is ProlizFormatException -> SyncErrorCode.PARSE_FAILED
     is SSLException -> SyncErrorCode.TLS_HANDSHAKE

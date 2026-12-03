@@ -25,9 +25,11 @@ import org.json.JSONObject
 class DemoSmokeInstrumentation : Instrumentation() {
     private lateinit var activity: Activity
     private lateinit var automation: UiAutomation
+    private var nativeLogin = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        nativeLogin = arguments?.getString("flow") == "native-login"
         start()
     }
 
@@ -36,14 +38,41 @@ class DemoSmokeInstrumentation : Instrumentation() {
         val status = try {
             automation = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
             activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            exerciseDemo()
-            result.putString("stream", "OBES Demo E2E: Özet, Notlar, Program, Devamsızlık, Ayarlar; AGNO değişimi/sıfırlama ve AMOLED doğrulandı.\n")
+            val report = if (nativeLogin) {
+                exerciseNativeLogin()
+                "Native giriş ekranı, parola kontrolü, varsayılan kapalı onay, canlı güvenlik görseli ve WebView ile Demo seçenekleri doğrulandı."
+            } else {
+                exerciseDemo()
+                "OBES Demo E2E: Özet, Notlar, Program, Devamsızlık, Ayarlar; AGNO değişimi/sıfırlama ve AMOLED doğrulandı."
+            }
+            result.putString("stream", "$report\n")
             Activity.RESULT_OK
         } catch (failure: Exception) {
-            result.putString("stream", "OBES Demo E2E başarısız: ${failure.message}\n")
+            result.putString("stream", "OBES cihaz testi başarısız: ${failure.message}\n")
             Activity.RESULT_CANCELED
         }
         finish(status, result)
+    }
+
+    private fun exerciseNativeLogin() {
+        await { find("Parola") ?: find("Ayarlar sekmesi") }
+        val openedFromSettings = find("Ayarlar sekmesi") != null
+        if (openedFromSettings) {
+            click("Ayarlar sekmesi")
+            click(scrollTo("Giriş ekranını aç"), "Giriş ekranını aç")
+        }
+        await("kullanıcı adı alanı") { find("Öğrenci numarası / Kullanıcı adı") }
+        await("otomatik yüklenen OBS güvenlik görseli", timeoutMs = 15_000) { find("OBS güvenlik görseli") }
+        click("Parolayı göster")
+        click("Parolayı gizle")
+        val consent = scrollTo("Giriş bilgilerimi şifreli sakla")
+        check(consent.isCheckable && !consent.isChecked) { "Kimlik kasası varsayılan olarak kapalı görünmedi." }
+        click(scrollTo("Güvenlik görselini yenile", AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD), "Güvenlik görselini yenile")
+        await("OBS güvenlik görseli", timeoutMs = 15_000) { find("OBS güvenlik görseli") }
+        scrollTo("Görseldeki güvenlik kodu")
+        scrollTo("Tarayıcı / e-Devlet ile Giriş (WebView)")
+        scrollTo("Demo Modu ile İncele")
+        if (openedFromSettings) click(scrollTo("Kayıtlı verilere dön"), "Kayıtlı verilere dön")
     }
 
     private fun exerciseDemo() {
@@ -221,8 +250,8 @@ class DemoSmokeInstrumentation : Instrumentation() {
         }
     }
 
-    private fun <T : Any> await(label: String = "ekran durumu", read: () -> T?): T {
-        val until = SystemClock.uptimeMillis() + 5_000
+    private fun <T : Any> await(label: String = "ekran durumu", timeoutMs: Long = 5_000, read: () -> T?): T {
+        val until = SystemClock.uptimeMillis() + timeoutMs
         do {
             read()?.let { return it }
             SystemClock.sleep(100)

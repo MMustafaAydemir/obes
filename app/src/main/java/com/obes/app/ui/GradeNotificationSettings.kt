@@ -71,7 +71,7 @@ internal fun GradeNotificationSettings(interval: GradeCheckInterval, onChange: (
                 modifier = Modifier.named("Arka plan not kontrolü"),
             )
         }
-        ChoiceMenu("Not kontrolü aralığı", options.toMap().getValue(interval), options, ::select)
+        ChoiceMenu("Not kontrolü aralığı", options.toMap().getValue(interval), options, choose = ::select)
         if (interval.enabled && !allowed) {
             Text(
                 "Bildirimler Android ayarlarında kapalı. Not bildirimleri için izin verin.",

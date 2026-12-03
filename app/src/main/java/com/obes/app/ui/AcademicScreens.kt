@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.obes.app.domain.academic.*
 import com.obes.app.domain.profile.ThemeMode
 import java.time.DayOfWeek
@@ -56,10 +57,10 @@ internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-internal fun <T> ChoiceMenu(label: String, value: String, items: List<Pair<T, String>>, choose: (T) -> Unit) {
+internal fun <T> ChoiceMenu(label: String, value: String, items: List<Pair<T, String>>, enabled: Boolean = true, choose: (T) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth()) {
-        OutlinedButton(onClick = { expanded = true }, enabled = items.isNotEmpty(),
+        OutlinedButton(onClick = { expanded = true }, enabled = enabled && items.isNotEmpty(),
             modifier = Modifier.fillMaxWidth().named(label).semantics { stateDescription = value }) {
             Text(value.ifBlank { label }, Modifier.weight(1f))
             Text("▾")
@@ -76,7 +77,7 @@ internal fun <T> ChoiceMenu(label: String, value: String, items: List<Pair<T, St
 internal fun TermPicker(state: ObesUiState, viewModel: ObesViewModel) {
     val terms = state.cached.data.termLabels.toSortedMap(reverseOrder())
     if (terms.isNotEmpty()) {
-        ChoiceMenu("Dönem seç", terms[state.term].orEmpty(), terms.toList(), viewModel::selectTerm)
+        ChoiceMenu("Dönem seç", terms[state.term].orEmpty(), terms.toList(), choose = viewModel::selectTerm)
     }
 }
 
@@ -290,13 +291,14 @@ fun SettingsScreen(state: ObesUiState, viewModel: ObesViewModel) {
     val themes = listOf(ThemeMode.SYSTEM to "Sistem", ThemeMode.LIGHT to "Açık",
         ThemeMode.DARK to "Koyu", ThemeMode.AMOLED to "AMOLED Saf Siyah")
     val demo = state.preferences.active is StudyAccount.Demo
+    val hasSavedCredentials by viewModel.hasSavedCredentials.collectAsStateWithLifecycle()
     var clear by rememberSaveable { mutableStateOf(false) }
     ScreenList {
         item { SectionTitle("Ayarlar") }
         item {
             Panel {
                 Text("Görünüm", style = MaterialTheme.typography.titleMedium)
-                ChoiceMenu("Tema seç", themes.toMap().getValue(state.preferences.theme), themes, viewModel::setTheme)
+                ChoiceMenu("Tema seç", themes.toMap().getValue(state.preferences.theme), themes, choose = viewModel::setTheme)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Dinamik renk", Modifier.weight(1f))
                     Switch(state.preferences.dynamicColor, viewModel::setDynamic,
@@ -319,11 +321,18 @@ fun SettingsScreen(state: ObesUiState, viewModel: ObesViewModel) {
                 if (state.preferences.real != null && !demo) {
                     TextButton(onClick = { viewModel.signOut() }, enabled = !state.busy) { Text("Oturumu kapat") }
                 }
+                TextButton(onClick = viewModel::openLogin, enabled = !state.busy) { Text("Giriş ekranını aç") }
             }
         }
         item {
             Panel {
                 Text("Cihazdaki veriler", style = MaterialTheme.typography.titleMedium)
+                Text(if (hasSavedCredentials) "Şifreli giriş bilgileri kayıtlı." else "Şifreli giriş bilgisi yok.")
+                if (hasSavedCredentials) {
+                    TextButton(onClick = { viewModel.clearSavedCredentials() }, enabled = !state.busy) {
+                        Text("Kayıtlı giriş bilgilerini sil")
+                    }
+                }
                 TextButton(onClick = { clear = true }, enabled = !state.busy) { Text("Yerel önbelleği temizle") }
             }
         }
