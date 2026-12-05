@@ -25,6 +25,22 @@ import org.junit.jupiter.api.Test
 
 class ProlizDirectLoginClientTest {
     @Test
+    fun `a secondary CAPTCHA cannot be posted or saved into a primary session`() = runBlocking {
+        Harness { _, _ -> error("A different slot must be rejected before login is posted") }.use { harness ->
+            val secondary = com.obes.app.domain.academic.AccountSlot.SECONDARY
+            val attempt = harness.client.prepare(harness.profile, secondary)
+            assertEquals(secondary, attempt.slot)
+            val wrongSlot = runCatching {
+                harness.client.signIn(attempt, "primary-account", "sample-student", "sample-password", "sample-answer")
+            }.exceptionOrNull()
+            assertEquals(NativeLoginFailure.CHALLENGE_USED, (wrongSlot as NativeLoginException).reason)
+            assertFalse(harness.cookies.hasSession(harness.profile, "primary-account"))
+            assertFalse(attempt.submitted.get())
+            assertTrue(harness.requests.all { it.first == "GET" })
+        }
+    }
+
+    @Test
     fun `standard form beside e-Devlet posts configured fields from the CAPTCHA session`() = runBlocking {
         val sampleUser = "sample öğ+"
         val samplePassword = "sample ş&+ %~*🤖"

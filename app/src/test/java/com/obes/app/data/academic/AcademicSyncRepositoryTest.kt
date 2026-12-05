@@ -54,7 +54,7 @@ class AcademicSyncRepositoryTest {
 
     @Test
     fun `missing cookies preserve the snapshot and allow reauthentication`() = runTest {
-        cache.commit(real, realSnapshot, time)
+        cache.commit(real, realSnapshot, time, profile.grading)
         val repository = repository { throw ObsAccessException(SyncErrorCode.COOKIE_MISSING) }
         assertEquals(SyncResult.Unavailable(SyncErrorCode.COOKIE_MISSING), repository.refresh(real, profile))
         val cached = repository.observe(real).first()
@@ -65,7 +65,7 @@ class AcademicSyncRepositoryTest {
 
     @Test
     fun `reauthentication resumes a full sync while preserving the original manual cooldown`() = runTest {
-        cache.commit(real, realSnapshot, time)
+        cache.commit(real, realSnapshot, time, profile.grading)
         val updated = realSnapshot.copy(courses = listOf(course.copy(grade = PublishedGrade(letter = "AA"))))
         var requests = 0
         val repository = repository {
@@ -117,10 +117,15 @@ class AcademicSyncRepositoryTest {
             checkNotNull(javaClass.getResourceAsStream("/demo/$name.html")).bufferedReader().use { it.readText() }
         }
         assertEquals(24, bundled.schedule.size)
+        val finalized = GpaCalculator(profile.grading).finalized(bundled.courses, bundled.termLabels)
+        assertEquals(setOf("20241", "20251", "20252", "20261"), bundled.termLabels.keys)
+        assertEquals(setOf("2024-2025", "2025-2026", "2026-2027"), finalized.calculate(CreditBasis.LOCAL).years.keys)
+        assertNull(finalized.calculate(CreditBasis.LOCAL).terms.getValue("20261").value)
+        assertNotEquals(finalized.calculate(CreditBasis.LOCAL).overall.value, finalized.calculate(CreditBasis.ECTS).overall.value)
         assertTrue(bundled.schedule.all { it.instructor.isNullOrBlank() || it.instructor.startsWith("Öğretim Elemanı ") })
         assertTrue(bundled.courses.any { it.grade?.letter != null })
         assertTrue(bundled.attendance.any { it.totalHours != null && it.failed })
-        cache.commit(real, realSnapshot, time)
+        cache.commit(real, realSnapshot, time, profile.grading)
         val repository = AcademicSyncRepository(cache, ObsAcademicSource { _, _ -> error("Unexpected network access") },
             DemoAcademicSource { bundled }) { time }
         val demo = repository.enableDemo(profile)
@@ -152,7 +157,7 @@ class AcademicSyncRepositoryTest {
             if (remaining == 0L) cell.value = cell.value.copy(sync = cell.value.sync.copy(manualRetryAt = retryAt))
             return remaining
         }
-        override suspend fun commit(account: StudyAccount, snapshot: AcademicSnapshot, now: Long): List<GradeChange> {
+        override suspend fun commit(account: StudyAccount, snapshot: AcademicSnapshot, now: Long, policy: GradingPolicy): List<GradeChange> {
             val cell = row(account)
             val changes = GradeDiff.compare(cell.value.data.courses, snapshot.courses)
             val status = if (account is StudyAccount.Real) SessionStatus.ACTIVE else cell.value.sync.session

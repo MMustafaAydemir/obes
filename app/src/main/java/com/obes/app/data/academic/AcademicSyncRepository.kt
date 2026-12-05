@@ -7,6 +7,7 @@ import com.obes.app.domain.academic.AcademicRepository
 import com.obes.app.domain.academic.AcademicSnapshot
 import com.obes.app.domain.academic.CachedAcademics
 import com.obes.app.domain.academic.GradeChange
+import com.obes.app.domain.academic.GradingPolicy
 import com.obes.app.domain.academic.MANUAL_COOLDOWN_MS
 import com.obes.app.domain.academic.SessionStatus
 import com.obes.app.domain.academic.StudyAccount
@@ -26,7 +27,7 @@ internal interface AcademicCache {
     suspend fun status(account: StudyAccount): SyncStatus
     suspend fun setSession(account: StudyAccount.Real, session: SessionStatus)
     suspend fun reserveManual(account: StudyAccount.Real, now: Long, retryAt: Long): Long
-    suspend fun commit(account: StudyAccount, snapshot: AcademicSnapshot, now: Long): List<GradeChange>
+    suspend fun commit(account: StudyAccount, snapshot: AcademicSnapshot, now: Long, policy: GradingPolicy): List<GradeChange>
     suspend fun clear(account: StudyAccount)
 }
 
@@ -53,7 +54,7 @@ internal class AcademicSyncRepository(
     override suspend fun enableDemo(profile: UniversityProfile): StudyAccount.Demo {
         val account = StudyAccount.Demo(profile.id)
         active.computeIfAbsent(account) { Mutex() }.withLock {
-            cache.commit(account, demo.load(profile), now())
+            cache.commit(account, demo.load(profile), now(), profile.grading)
         }
         return account
     }
@@ -104,17 +105,17 @@ internal class AcademicSyncRepository(
             if (trigger == SyncTrigger.GRADE_CHECK) remote.fetchGrades(account, profile)
             else remote.fetch(account, profile)
         } catch (failure: SessionExpiredException) {
-            report(diagnoseSync(profile, failure))
+            report(diagnoseSync(profile, failure).copy(slot = account.slot))
             cache.setSession(account, SessionStatus.EXPIRED)
             return SyncResult.SessionExpired
         } catch (failure: IOException) {
-            val diagnostic = diagnoseSync(profile, failure)
+            val diagnostic = diagnoseSync(profile, failure).copy(slot = account.slot)
             report(diagnostic)
             if (diagnostic.code == SyncErrorCode.COOKIE_MISSING) {
                 cache.setSession(account, SessionStatus.EXPIRED)
             }
             return SyncResult.Unavailable(diagnostic.code)
         }
-        return SyncResult.Updated(cache.commit(account, snapshot, now()))
+        return SyncResult.Updated(cache.commit(account, snapshot, now(), profile.grading))
     }
 }

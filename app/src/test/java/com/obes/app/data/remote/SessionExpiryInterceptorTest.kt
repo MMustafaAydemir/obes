@@ -29,6 +29,13 @@ class SessionExpiryInterceptorTest {
     }
 
     @Test
+    fun `a configured expiry message on a grade request expires the session`() {
+        OfflineHttp(interceptor, respond = { it.response("""<div role="alert">Oturumunuzun süresi dolmuştur.</div>""") }).use {
+            assertThrows(SessionExpiredException::class.java) { it.client.newCall(request).execute() }
+        }
+    }
+
+    @Test
     fun `an ordinary page keeps its body available to the parser`() {
         val html = fixture("not_listesi")
         OfflineHttp(interceptor, respond = { it.response(html) }).use {

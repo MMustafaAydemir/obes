@@ -37,6 +37,7 @@ OBES, Proliz tabanlı öğrenci bilgi sistemleri için Android istemcisidir. Faz
 
 ## Fiziksel cihaz ve MCP
 
+- Fiziksel cihaz testinden önce güncel kaynaklardan debug APK'yı derle ve bağlı cihaza kur. Cihaz testinin sonucunu doğrulamadan değişiklikleri cihazda doğrulanmış olarak bildirme.
 - `adb devices`, cihaz erişimi için izinli salt okunur keşif komutudur. Sonraki tüm ADB ve mobile-mcp işlemlerini `com.obes.app` ile sınırla. Uygulamayı kurma, başlatma ve durdurma, uygulama ekran hiyerarşisini okuma, uygulama içinde dokunma ve kaydırma, uygulama PID/etiketine filtreli Logcat okuma ve uygulama verisini temizleme bu kapsamdadır.
 - Uygulamanın dışına çıkan mobil otomasyonu durdur. Başka uygulamaları açma. Telefon bildirimlerini okuma, sistem ayarlarını değiştirme veya kişisel dosyalara erişme.
 - Fiziksel cihaz UI ve E2E doğrulamasında mobile-mcp ve ADB kullan. Güncel Compose, Hilt, Room, Tink ve WorkManager API'leri için gerektiğinde Context7 MCP kullan. Canlı OBS DOM veya ağ incelemesi için Chrome DevTools MCP'yi yalnızca kullanıcı onayından sonra kullan.

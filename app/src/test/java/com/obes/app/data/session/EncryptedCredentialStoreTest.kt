@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStoreFactory
 import com.google.crypto.tink.subtle.AesGcmJce
 import com.obes.app.core.crypto.EncryptedJsonSerializer
 import com.obes.app.domain.academic.StudyAccount
+import com.obes.app.domain.academic.AccountSlot
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,9 +23,9 @@ class EncryptedCredentialStoreTest {
     @Test
     fun `default is off and opting out writes no credentials`() = runBlocking {
         withStore { store, file ->
-            assertFalse(store.hasCredentials.first())
+            assertFalse(store.hasCredentialsFor(account).first())
             store.rememberIfAllowed(account, username, password, optedIn = false)
-            assertFalse(store.hasCredentials.first())
+            assertFalse(store.hasCredentialsFor(account).first())
             assertFalse(file.exists())
         }
     }
@@ -33,13 +34,13 @@ class EncryptedCredentialStoreTest {
     fun `opted in credentials survive reopening in encrypted form and can be removed`() = runBlocking {
         withStore { store, file ->
             store.rememberIfAllowed(account, username, password, optedIn = true)
-            assertTrue(store.hasCredentials.first())
+            assertTrue(store.hasCredentialsFor(account).first())
             val bytes = file.readBytes().toString(Charsets.ISO_8859_1)
             assertFalse(bytes.contains(username))
             assertFalse(bytes.contains(password))
         }
         withStore { store, _ ->
-            assertTrue(store.hasCredentials.first())
+            assertTrue(store.hasCredentialsFor(account).first())
             assertTrue(store.canRenew(account))
             assertFalse(store.canRenew(StudyAccount.Real("another-profile", account.localId)))
             assertNull(store.useForRenewal(StudyAccount.Real(account.profileId, "other-account")) { _, _ ->
@@ -47,11 +48,11 @@ class EncryptedCredentialStoreTest {
             })
             assertTrue(store.useForRenewal(account) { user, secret -> user == username && secret == password } == true)
             store.clearFor(StudyAccount.Real(account.profileId, "other-account"))
-            assertTrue(store.hasCredentials.first())
-            store.clear()
-            assertFalse(store.hasCredentials.first())
+            assertTrue(store.hasCredentialsFor(account).first())
+            store.clearFor(account)
+            assertFalse(store.hasCredentialsFor(account).first())
         }
-        withStore { store, _ -> assertFalse(store.hasCredentials.first()) }
+        withStore { store, _ -> assertFalse(store.hasCredentialsFor(account).first()) }
     }
 
     @Test
@@ -69,6 +70,22 @@ class EncryptedCredentialStoreTest {
             assertTrue(store.useForRenewal(account) { user, secret -> user == username && secret == password } == true)
             store.clearFor(account)
             assertFalse(store.canRenew(account))
+        }
+    }
+
+    @Test
+    fun `deleting secondary credentials preserves the primary vault record`() = runBlocking {
+        val secondary = account.copy(localId = AccountSlot.SECONDARY.accountId("fixture"))
+        withStore { store, _ ->
+            store.rememberIfAllowed(account, username, password, true)
+            store.rememberIfAllowed(secondary, "other-fixture-user", "other-fixture-secret", true)
+        }
+        withStore { store, _ ->
+            assertTrue(store.hasCredentialsFor(account).first())
+            assertTrue(store.hasCredentialsFor(secondary).first())
+            store.clearFor(secondary)
+            assertTrue(store.canRenew(account))
+            assertFalse(store.canRenew(secondary))
         }
     }
 

@@ -47,6 +47,23 @@ class GradeSyncWorkerTest {
     }
 
     @Test
+    fun `same university slots sync sequentially when the primary session expires`() = runTest {
+        val secondary = StudyAccount.Real(profile.id, AccountSlot.SECONDARY.accountId("other"))
+        preferences.value = preferences.value.withAccount(AccountSlot.SECONDARY, secondary)
+        coEvery { academics.refresh(account, profile, SyncTrigger.GRADE_CHECK) } returns SyncResult.SessionExpired
+        val change = GradeChange(CourseId("term", "SAMPLE", "1"), null, PublishedGrade(letter = "AA"), GradeChangeKind.PUBLISHED)
+        coEvery { academics.refresh(secondary, profile, SyncTrigger.GRADE_CHECK) } returns SyncResult.Updated(listOf(change))
+        assertEquals(Result.success(), worker.doWork())
+        coVerifyOrder {
+            academics.refresh(account, profile, SyncTrigger.GRADE_CHECK)
+            academics.refresh(secondary, profile, SyncTrigger.GRADE_CHECK)
+        }
+        verify { notifications.sessionExpired(AccountSlot.PRIMARY); notifications.gradesUpdated(AccountSlot.SECONDARY) }
+        assertEquals(account.localId, preferences.value.expiryNotice(AccountSlot.PRIMARY))
+        assertNull(preferences.value.expiryNotice(AccountSlot.SECONDARY))
+    }
+
+    @Test
     fun `one notification covers new and updated grades from the Room diff`() = runTest {
         val course = CourseId("20261", "TEST101", "1")
         val previous = PublishedGrade(midterm = 60.0)
@@ -56,16 +73,16 @@ class GradeSyncWorkerTest {
         )
         coEvery { academics.refresh(account, profile, SyncTrigger.GRADE_CHECK) } returns SyncResult.Updated(changes)
         assertEquals(Result.success(), worker.doWork())
-        verify(exactly = 1) { notifications.gradesUpdated() }
-        verify(exactly = 0) { notifications.sessionExpired() }
+        verify(exactly = 1) { notifications.gradesUpdated(AccountSlot.PRIMARY) }
+        verify(exactly = 0) { notifications.sessionExpired(AccountSlot.PRIMARY) }
     }
 
     @Test
     fun `no grade changes means no notification`() = runTest {
         coEvery { academics.refresh(account, profile, SyncTrigger.GRADE_CHECK) } returns SyncResult.Updated(emptyList())
         assertEquals(Result.success(), worker.doWork())
-        verify(exactly = 0) { notifications.gradesUpdated() }
-        verify(exactly = 0) { notifications.sessionExpired() }
+        verify(exactly = 0) { notifications.gradesUpdated(AccountSlot.PRIMARY) }
+        verify(exactly = 0) { notifications.sessionExpired(AccountSlot.PRIMARY) }
     }
 
     @Test
@@ -81,12 +98,12 @@ class GradeSyncWorkerTest {
         // A stale active snapshot must not send another alert for the same login.
         session.value = session.value.copy(sync = SyncStatus(session = SessionStatus.ACTIVE))
         assertEquals(Result.success(), worker.doWork())
-        verify(exactly = 1) { notifications.sessionExpired() }
+        verify(exactly = 1) { notifications.sessionExpired(AccountSlot.PRIMARY) }
 
         preferences.value = preferences.value.copy(accountId = "new-login", expiryNoticeAccountId = null)
         session.value = session.value.copy(sync = SyncStatus(session = SessionStatus.ACTIVE))
         assertEquals(Result.success(), worker.doWork())
-        verify(exactly = 2) { notifications.sessionExpired() }
+        verify(exactly = 2) { notifications.sessionExpired(AccountSlot.PRIMARY) }
     }
 
     @Test
@@ -104,8 +121,8 @@ class GradeSyncWorkerTest {
         coEvery { cookies.hasSession(profile, account.localId) } returns false
         assertEquals(Result.success(), worker.doWork())
         coVerify(exactly = 0) { academics.refresh(any(), any(), any()) }
-        verify(exactly = 0) { notifications.gradesUpdated() }
-        verify(exactly = 0) { notifications.sessionExpired() }
+        verify(exactly = 0) { notifications.gradesUpdated(AccountSlot.PRIMARY) }
+        verify(exactly = 0) { notifications.sessionExpired(AccountSlot.PRIMARY) }
     }
 
     @Test
@@ -120,7 +137,7 @@ class GradeSyncWorkerTest {
             SyncResult.Updated(listOf(grade))
         }
         assertEquals(Result.success(), worker.doWork())
-        verify(exactly = 0) { notifications.gradesUpdated() }
+        verify(exactly = 0) { notifications.gradesUpdated(AccountSlot.PRIMARY) }
     }
 
     @Test
@@ -135,6 +152,6 @@ class GradeSyncWorkerTest {
         assertEquals(Result.retry(), worker.doWork())
         assertEquals(Result.success(), worker.doWork())
         assertEquals(Result.success(), worker.doWork())
-        verify(exactly = 0) { notifications.gradesUpdated() }
+        verify(exactly = 0) { notifications.gradesUpdated(AccountSlot.PRIMARY) }
     }
 }

@@ -5,6 +5,7 @@ import com.obes.app.data.remote.NativeLoginAttempt
 import com.obes.app.data.remote.ObsClientFactory
 import com.obes.app.data.remote.ProlizDirectLoginClient
 import com.obes.app.domain.academic.StudyAccount
+import com.obes.app.domain.academic.AccountSlot
 import com.obes.app.domain.profile.UniversityProfile
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
@@ -18,14 +19,15 @@ class NativeSessionRenewal @Inject constructor(
     internal suspend fun isAvailable(account: StudyAccount.Real, profile: UniversityProfile): Boolean =
         profile.id == account.profileId && profile.nativeLogin != null && credentials.canRenew(account)
 
-    internal suspend fun prepare(profile: UniversityProfile): NativeLoginAttempt = login.prepare(profile)
+    internal suspend fun prepare(profile: UniversityProfile, slot: AccountSlot = AccountSlot.PRIMARY): NativeLoginAttempt =
+        login.prepare(profile, slot)
 
     internal suspend fun renew(
         account: StudyAccount.Real,
         challenge: NativeLoginAttempt,
         answer: String,
     ): Boolean = withContext(Dispatchers.IO) {
-        require(account.profileId == challenge.profile.id)
+        require(account.profileId == challenge.profile.id && account.slot == challenge.slot)
         try {
             credentials.useForRenewal(account) { username, password ->
                 login.authenticate(challenge, username, password, answer)

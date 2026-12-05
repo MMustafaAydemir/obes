@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.app.UiAutomation
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Bundle
@@ -15,35 +16,66 @@ import android.view.PixelCopy
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.lifecycle.ViewModelProvider
 import com.obes.app.MainActivity
+import com.obes.app.data.remote.ProlizDirectLoginClient
+import com.obes.app.domain.academic.AccountSlot
+import com.obes.app.domain.academic.StudyAccount
+import com.obes.app.domain.profile.UniversityProfiles
+import com.obes.app.ui.ObesEvent
+import com.obes.app.ui.ObesViewModel
+import com.obes.app.ui.nativeLoginBlockReason
+import dagger.hilt.EntryPoint
+import dagger.hilt.EntryPoints
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /** USB smoke test. Uses the real Compose accessibility tree and only the OBES window. */
 class DemoSmokeInstrumentation : Instrumentation() {
     private lateinit var activity: Activity
     private lateinit var automation: UiAutomation
-    private var nativeLogin = false
+    private var flow: String? = null
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
-        nativeLogin = arguments?.getString("flow") == "native-login"
+        flow = arguments?.getString("flow")
         start()
     }
 
     override fun onStart() {
         val result = Bundle()
+        result.putInt("obesPid", android.os.Process.myPid())
         val status = try {
             automation = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
             activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            val report = if (nativeLogin) {
-                exerciseNativeLogin()
-                "Native giriş ekranı, parola kontrolü, varsayılan kapalı onay, canlı güvenlik görseli ve WebView ile Demo seçenekleri doğrulandı."
-            } else {
-                exerciseDemo()
-                "OBES Demo E2E: Özet, Notlar, Program, Devamsızlık, Ayarlar; AGNO değişimi/sıfırlama ve AMOLED doğrulandı."
+            val report = when (flow) {
+                "native-login" -> {
+                    exerciseNativeLogin()
+                    "Native giriş ekranı, parola kontrolü, varsayılan kapalı onay, canlı güvenlik görseli ve WebView ile Demo seçenekleri doğrulandı."
+                }
+                "live-agno" -> exerciseLiveAgno()
+                "workspace" -> exerciseWorkspace()
+                "secondary-login" -> exerciseWorkspace(checkLogin = true)
+                "secondary-captcha" -> exerciseSecondaryCaptcha()
+                "startup" -> runBlocking {
+                    lateinit var model: ObesViewModel
+                    runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+                    check(withTimeoutOrNull(10_000) { model.state.first { it.ready } } != null) { "OBES yüklenemedi." }
+                    "OBES cihazda açıldı ve tercih durumu yüklendi."
+                }
+                else -> {
+                    exerciseDemo()
+                    "OBES Demo E2E: Özet, Notlar, Program, Devamsızlık, Ayarlar; AGNO değişimi/sıfırlama ve AMOLED doğrulandı."
+                }
             }
             result.putString("stream", "$report\n")
             Activity.RESULT_OK
@@ -52,6 +84,122 @@ class DemoSmokeInstrumentation : Instrumentation() {
             Activity.RESULT_CANCELED
         }
         finish(status, result)
+    }
+
+    private fun exerciseLiveAgno(): String {
+        val canReadWindow = runCatching {
+            await("OBES ana ekranı", timeoutMs = 8_000) { find("Özet sekmesi") ?: find("Demo Modu ile İncele") }
+        }.isSuccess
+        if (!canReadWindow) return exerciseLiveAgnoRefreshAction()
+        check(find("Özet sekmesi") != null && find("Demo Modu") == null) { "Aktif bir gerçek OBS hesabı gerekli." }
+        click("Özet sekmesi")
+        await("AGNO kartı") { find("Genel Ortalama (AGNO)") }
+        click(scrollTo("Yenile"), "Yenile")
+        val result = await("canlı yenilemenin sonu", timeoutMs = 65_000) {
+            when {
+                find("Veriler güncellendi.") != null -> "tamamlandı"
+                find("Oturumu Yenile") != null || find("Demo Modu ile İncele") != null -> "oturum doğrulaması gerekli"
+                findPrefix("OBS’ye ulaşılamadı") != null || findPrefix("Yenilemek için") != null -> "yenileme sonuçlanmadı"
+                else -> null
+            }
+        }
+        if (result != "tamamlandı") return "Canlı yenileme: $result."
+        if (find("Genel Ortalama (AGNO)") == null) scrollTo("Genel Ortalama (AGNO)", AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        val label = await("yenilenen AGNO kartı") { find("Genel Ortalama (AGNO)") }
+        val box = Rect().also(label::getBoundsInScreen)
+        val value = appNodes().any { node ->
+            val text = node.text?.toString() ?: return@any false
+            val bounds = Rect().also(node::getBoundsInScreen)
+            text.matches(Regex("[0-4][,.][0-9]{2}")) && bounds.top >= box.bottom && bounds.left == box.left
+        }
+        return if (value) "Canlı yenileme tamamlandı, AGNO görünüyor." else "Canlı yenileme tamamlandı, AGNO alanı boş."
+    }
+
+    private fun exerciseLiveAgnoRefreshAction(): String = runBlocking {
+        lateinit var model: ObesViewModel
+        runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+        val initial = withTimeoutOrNull(10_000) { model.state.first { it.ready } }
+        check(initial?.preferences?.active is StudyAccount.Real) { "Aktif bir gerçek OBS hesabı gerekli." }
+        val notice = async(start = CoroutineStart.UNDISPATCHED) { model.events.first() }
+        runOnMainSync { model.refresh() }
+        val result = withTimeoutOrNull(65_000) { notice.await() }
+        notice.cancel()
+        if (result != ObesEvent.Message("Veriler güncellendi.")) {
+            return@runBlocking "Ekran ağacı erişilemedi; Yenile eyleminden başarı yanıtı alınmadı."
+        }
+        val hasAgno = withTimeoutOrNull(3_000) { model.state.first { it.averages.overall != null } } != null
+        if (hasAgno) "Ekran ağacı erişilemedi; Yenile eylemi tamamlandı ve yerel AGNO önbellekte var."
+        else "Ekran ağacı erişilemedi; Yenile eylemi tamamlandı ve yerel AGNO alanı boş."
+    }
+
+    private fun exerciseWorkspace(checkLogin: Boolean = false): String {
+        await("Bölüm geçişi") { find("Özet sekmesi") ?: find("Öğrenci Bilgi Sistemi") }
+        if (find("Demo Modu") != null) {
+            click("Ayarlar sekmesi")
+            click(scrollTo("Demo Modunu Kapat"), "Demo Modunu Kapat")
+        } else if (find("Birincil Bölüme Dön") != null) {
+            click("Birincil Bölüme Dön")
+        }
+        val target = find("İkincil Bölüm sekmesi") ?: scrollTo("İkincil Bölüm")
+        click(target, "İkincil Bölüm")
+        if (checkLogin) {
+            await("İkincil Bölüm giriş formu") { find("Öğrenci Bilgi Sistemi") }
+            lateinit var model: ObesViewModel
+            runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+            val challenge = runBlocking {
+                withTimeoutOrNull(20_000) {
+                    model.nativeLogin.first { it.target?.slot == AccountSlot.SECONDARY && (it.image != null || it.error != null) }
+                }
+            }
+            check(challenge?.image != null) { "İkincil Bölüm güvenlik görseli otomatik yüklenmedi." }
+            scrollTo("OBS güvenlik görseli")
+            check(!loginButton().isEnabled) { "Boş giriş formunda düğme etkin." }
+            fillLoginField("Öğrenci numarası / Kullanıcı adı", "fixture-user", AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            fillLoginField("Parola", "fixture-password", AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            fillLoginField("Görseldeki güvenlik kodu", "1234", AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            check(loginButton().isEnabled) { "Tamamlanan ikincil giriş formunda düğme etkinleşmedi." }
+            scrollTo("Birincil Bölüme Dön", AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        }
+        click("Birincil Bölüme Dön")
+        await("Birincil Bölüm") {
+            if (find("Birincil Bölüme Dön") != null) null else find("Özet sekmesi") ?: find("Öğrenci Bilgi Sistemi")
+        }
+        return if (checkLogin) {
+            "İkincil giriş ekranı, otomatik güvenlik görseli, giriş düğmesinin boş/dolu form durumları ve Birincil Bölüme dönüş doğrulandı."
+        } else "İkincil Bölüm açıldı ve Birincil Bölüme dönüş doğrulandı."
+    }
+
+    private fun loginButton(): AccessibilityNodeInfo {
+        val label = scrollTo("Giriş Yap")
+        return checkNotNull(generateSequence(label) { it.parent }
+            .takeWhile { it.packageName?.toString() == targetContext.packageName }
+            .firstOrNull { it.isClickable }) { "Giriş Yap düğmesinin erişilebilirlik öğesi bulunamadı." }
+    }
+
+    private fun fillLoginField(label: String, value: String, direction: Int) {
+        val node = scrollTo(label, direction)
+        val field = generateSequence(node) { it.parent }.take(3)
+            .takeWhile { it.packageName?.toString() == targetContext.packageName }
+            .firstOrNull { it.isEditable } ?: error("OBES giriş alanı düzenlenemedi ($label).")
+        val text = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) }
+        check(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, text)) { "OBES giriş alanı doldurulamadı ($label)." }
+        waitForIdleSync()
+    }
+
+    private fun exerciseSecondaryCaptcha(): String = runBlocking {
+        val services = EntryPoints.get(targetContext.applicationContext, SecondaryCaptchaTestEntryPoint::class.java)
+        val profile = services.profiles().load().first { it.nativeLogin != null }
+        val attempt = withTimeoutOrNull(20_000) { services.login().prepare(profile, AccountSlot.SECONDARY) }
+            ?: error("İkincil Bölüm güvenlik görseli zamanında yüklenmedi.")
+        check(attempt.slot == AccountSlot.SECONDARY)
+        check(attempt.fields.any { it.first == "__VIEWSTATE" && it.second.isNotBlank() })
+        val bitmap = checkNotNull(BitmapFactory.decodeByteArray(attempt.image, 0, attempt.image.size)) {
+            "İkincil Bölüm güvenlik görseli okunamadı."
+        }
+        bitmap.recycle()
+        check(nativeLoginBlockReason(false, false, true, "", "", "") != null)
+        check(nativeLoginBlockReason(false, false, true, "fixture", "fixture", "1234") == null)
+        "İkincil Bölüm için canlı güvenlik görseli, WebForms oturumu ve giriş düğmesi mantığı cihazda doğrulandı."
     }
 
     private fun exerciseNativeLogin() {
@@ -85,11 +233,13 @@ class DemoSmokeInstrumentation : Instrumentation() {
             click("Demo Modunu Kapat")
             click("Demo Modu ile İncele")
         }
-        await("Özet kartı") { find("Genel ortalama") }
+        await("Özet kartı") { find("Genel Ortalama (AGNO)") }
         capture("overview")
 
         click("Notlar sekmesi")
         click("AGNO Simülatörü")
+        waitForIdleSync()
+        if (projectedValue() == null) scrollTo("Simüle AGNO ", prefix = true)
         val original = projectedGrade()
         capture("grades")
         trace("Simülatör açıldı $original")
@@ -98,6 +248,7 @@ class DemoSmokeInstrumentation : Instrumentation() {
         click("AA")
         trace("DEMO101 için AA seçildi")
         scrollTo("Sıfırla", AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        if (projectedValue() == null) scrollTo("Simüle AGNO ", AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, prefix = true)
         val updated = await("AGNO tahmin değişimi ($original)") { projectedValue()?.takeIf { it != original } }
         check(updated != original) { "Simülasyon AGNO değerini güncellemedi." }
         click("Sıfırla")
@@ -172,9 +323,14 @@ class DemoSmokeInstrumentation : Instrumentation() {
         }
     }
 
-    private fun scrollTo(label: String, direction: Int = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD): AccessibilityNodeInfo {
+    private fun scrollTo(
+        label: String,
+        direction: Int = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,
+        prefix: Boolean = false,
+    ): AccessibilityNodeInfo {
+        fun locate() = if (prefix) findPrefix(label) else find(label)
         repeat(8) {
-            find(label)?.let { return it }
+            locate()?.let { return it }
             val alternative = if (direction == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
                 AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
             else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
@@ -184,7 +340,7 @@ class DemoSmokeInstrumentation : Instrumentation() {
             if (!scrolled) swipe(direction, label)
             SystemClock.sleep(340)
         }
-        return await(label) { find(label) }
+        return await(label, read = ::locate)
     }
 
     private fun swipe(direction: Int, label: String) {
@@ -289,4 +445,11 @@ class DemoSmokeInstrumentation : Instrumentation() {
             bitmap.recycle()
         }
     }
+}
+
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface SecondaryCaptchaTestEntryPoint {
+    fun profiles(): UniversityProfiles
+    fun login(): ProlizDirectLoginClient
 }

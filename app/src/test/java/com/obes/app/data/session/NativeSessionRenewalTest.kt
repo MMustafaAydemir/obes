@@ -33,6 +33,7 @@ class NativeSessionRenewalTest {
     private val challenge = mockk<NativeLoginAttempt> {
         every { profile } returns this@NativeSessionRenewalTest.profile
         every { jar } returns this@NativeSessionRenewalTest.jar
+        every { slot } returns account.slot
     }
     private val login = mockk<ProlizDirectLoginClient>()
     private val obs = mockk<ObsClientFactory>()

@@ -75,9 +75,10 @@ internal fun <T> ChoiceMenu(label: String, value: String, items: List<Pair<T, St
 
 @Composable
 internal fun TermPicker(state: ObesUiState, viewModel: ObesViewModel) {
-    val terms = state.cached.data.termLabels.toSortedMap(reverseOrder())
+    val terms = state.cached.data.termLabels
     if (terms.isNotEmpty()) {
-        ChoiceMenu("Dönem seç", terms[state.term].orEmpty(), terms.toList(), choose = viewModel::selectTerm)
+        val choices = state.termsNewestFirst.map { it.key to terms.getValue(it.key) }
+        ChoiceMenu("Dönem seç", terms[state.term].orEmpty(), choices, choose = viewModel::selectTerm)
     }
 }
 
@@ -97,8 +98,6 @@ private fun minuteClock(): LocalDateTime {
 @Composable
 fun DashboardScreen(state: ObesUiState, viewModel: ObesViewModel) {
     val data = state.cached.data
-    val policy = state.profile?.grading ?: GradingPolicy()
-    val gpa = remember(data.courses, policy) { GpaCalculator(policy).simulate(data.courses).actual }
     val currentTerm = data.scheduleTerm ?: data.termLabels.keys.maxOrNull()
     val now = minuteClock()
     val today = data.schedule.filter { it.day == now.dayOfWeek }
@@ -120,11 +119,15 @@ fun DashboardScreen(state: ObesUiState, viewModel: ObesViewModel) {
                 color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             ) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Metric("Genel ortalama", gpa.overall.value.formatted(), Modifier.weight(1f))
-                        Metric("Dönem ortalaması", gpa.terms[currentTerm]?.value.formatted(), Modifier.weight(1f))
+                    val year = state.latestGradedYear
+                    val term = state.latestGradedTerm
+                    Metric("Genel Ortalama (AGNO)", state.averages.overall.formatted())
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Metric("Son Kesinleşen Yıl Ortalaması", state.averages.years[year].formatted(), Modifier.weight(1f), year)
+                        Metric("Son Kesinleşen Dönem Ortalaması", state.averages.terms[term].formatted(),
+                            Modifier.weight(1f), data.termLabels[term])
                     }
-                    data.termLabels[currentTerm]?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
+                    Text("Kesinleşmiş harf notlarıyla hesaplanır", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -169,9 +172,10 @@ fun DashboardScreen(state: ObesUiState, viewModel: ObesViewModel) {
 }
 
 @Composable
-internal fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
+internal fun Metric(label: String, value: String, modifier: Modifier = Modifier, detail: String? = null) {
     Column(modifier) {
         Text(label, style = MaterialTheme.typography.labelMedium)
+        detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         Text(value, style = MaterialTheme.typography.headlineMedium)
     }
 }
@@ -311,7 +315,8 @@ fun SettingsScreen(state: ObesUiState, viewModel: ObesViewModel) {
         }
         item {
             Panel {
-                Text("Üniversite profili", style = MaterialTheme.typography.titleMedium)
+                val section = if (state.preferences.activeSlot == AccountSlot.SECONDARY) "İkincil Bölüm" else "Birincil Bölüm"
+                Text(if (demo) "Demo Modu" else section, style = MaterialTheme.typography.titleMedium)
                 Text(state.profile?.name.orEmpty())
                 if (demo) TextButton(onClick = { viewModel.exitDemo() }, enabled = !state.busy) {
                     Text("Demo Modunu Kapat")

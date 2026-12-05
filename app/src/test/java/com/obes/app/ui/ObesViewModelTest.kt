@@ -82,6 +82,38 @@ class ObesViewModelTest {
     }
 
     @Test
+    fun `switching and signing out secondary keeps primary simulation and academic data`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val secondary = StudyAccount.Real(profile.id, AccountSlot.SECONDARY.accountId("other"))
+            preferences.value = preferences.value.withAccount(AccountSlot.SECONDARY, secondary)
+            val secondaryJar = mockk<com.obes.app.data.session.PersistentCookieJar>(relaxed = true)
+            every { cookieStore.open(profile, secondary.localId) } returns secondaryJar
+            val vm = model()
+            every { repo.observe(secondary) } returns flowOf(CachedAcademics())
+            runCurrent()
+            vm.predict(id, GradePrediction.Letter("AA"))
+            vm.toggleWorkspace()
+            runCurrent()
+            assertEquals(secondary, vm.state.value.preferences.active)
+            assertTrue(vm.state.value.cached.data.courses.isEmpty())
+            assertTrue(vm.state.value.controls.predictions.predictions.isEmpty())
+            vm.signOut()
+            runCurrent()
+            coVerify(exactly = 1) { credentials.clearFor(secondary); secondaryJar.clearSession() }
+            coVerify(exactly = 0) { credentials.clearFor(real); repo.clearCache(real) }
+            verify(exactly = 0) { cookieStore.open(profile, real.localId) }
+            assertEquals(real, preferences.value.account(AccountSlot.PRIMARY))
+            vm.toggleWorkspace()
+            runCurrent()
+            assertEquals(actual, vm.state.value.cached.data)
+            assertEquals(GradePrediction.Letter("AA"), vm.state.value.controls.predictions.predictions[id])
+        } finally {
+            releaseModel()
+        }
+    }
+
+    @Test
     fun `expiry and cooldown messages leave cached grades available while simulation stays in memory`() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
@@ -180,8 +212,92 @@ class ObesViewModelTest {
     }
 
     @Test
+    fun `secondary login prepares once and survives disposal of a former login form while primary stays active`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockkStatic(::reportSyncDiagnostic)
+        try {
+            every { reportSyncDiagnostic(any()) } just Runs
+            val primary = challenge(1)
+            val secondary = challenge(2)
+            val pendingCaptcha = CompletableDeferred<NativeLoginAttempt>()
+            val submitStarted = CompletableDeferred<String>()
+            val releaseSubmit = CompletableDeferred<Unit>()
+            val synced = CompletableDeferred<StudyAccount.Real>()
+            val protected = mockk<WebFormsPostBackClient>()
+            val target = AccountSlot.SECONDARY
+            coEvery { direct.prepare(profile) } returns primary
+            coEvery { direct.prepare(profile, target) } coAnswers { pendingCaptcha.await() }
+            coEvery { direct.signIn(secondary, any(), "fixture-user", "fixture-secret", "fixture-code") } coAnswers {
+                submitStarted.complete(secondArg())
+                releaseSubmit.await()
+            }
+            every { clients.create(profile, any()) } returns protected
+            coEvery { protected.open("grades") } returns mockk()
+            coEvery { repo.markSignedIn(any()) } just Runs
+            coEvery { repo.refresh(any(), profile, SyncTrigger.BACKGROUND) } coAnswers {
+                synced.complete(firstArg())
+                SyncResult.Updated(emptyList())
+            }
+
+            val vm = model()
+            val oldOwner = Any()
+            val temporaryOwner = Any()
+            val loginOwner = Any()
+            runCurrent()
+            vm.attachNativeLogin(oldOwner, AccountSlot.PRIMARY, profile.id)
+            runCurrent()
+            vm.toggleWorkspace()
+            runCurrent()
+            assertTrue(vm.nativeLogin.value.loading)
+            assertEquals(NativeLoginTarget(target, profile.id), vm.nativeLogin.value.target)
+            assertEquals(real, preferences.value.account(AccountSlot.PRIMARY))
+            vm.attachNativeLogin(temporaryOwner, target, profile.id)
+            vm.attachNativeLogin(loginOwner, target, profile.id)
+            vm.detachNativeLogin(oldOwner)
+            vm.detachNativeLogin(temporaryOwner)
+            pendingCaptcha.complete(secondary)
+            runCurrent()
+            assertArrayEquals(byteArrayOf(2), vm.nativeLogin.value.image)
+            assertFalse(vm.nativeLogin.value.loading)
+
+            vm.signInNative("fixture-user", "fixture-secret", "fixture-code", false, target, profile.id)
+            assertTrue(submitStarted.await().startsWith("secondary:"))
+            runCurrent()
+            assertTrue(vm.state.value.busy)
+            releaseSubmit.complete(Unit)
+            val authenticated = synced.await()
+            runCurrent()
+            assertEquals(target, authenticated.slot)
+            assertEquals(authenticated, preferences.value.account(target))
+            assertEquals(real, preferences.value.account(AccountSlot.PRIMARY))
+            coVerify(exactly = 1) { direct.prepare(profile, target) }
+            coVerify(exactly = 1) { repo.markSignedIn(authenticated) }
+            coVerify(exactly = 0) { repo.markSignedIn(real); repo.clearCache(real); credentials.clearFor(real) }
+            verify(exactly = 0) { cookieStore.open(profile, real.localId) }
+            verify {
+                reportSyncDiagnostic(match { it.line() == "code=DIRECT_LOGIN_CAPTCHA_READY slot=SECONDARY" })
+                reportSyncDiagnostic(match { it.line() == "code=DIRECT_LOGIN_TRIGGERED slot=SECONDARY" })
+            }
+        } finally {
+            unmockkStatic(::reportSyncDiagnostic)
+            releaseModel()
+        }
+    }
+
+    @Test
+    fun `login button explains missing CAPTCHA and form fields and enables a complete form`() {
+        assertTrue(nativeLoginBlockReason(false, false, false, "user", "secret", "123")!!.contains("güvenlik görseli"))
+        assertTrue(nativeLoginBlockReason(false, false, true, " ", "secret", "")!!.contains("Kullanıcı adı"))
+        assertNotNull(nativeLoginBlockReason(true, false, true, "user", "secret", "123"))
+        assertNotNull(nativeLoginBlockReason(false, true, true, "user", "secret", "123"))
+        assertNull(nativeLoginBlockReason(false, false, true, "user", "secret", "123"))
+    }
+
+    @Test
     fun `rejected security code loads a fresh image without resubmitting credentials`() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        mockkStatic(::reportSyncDiagnostic)
+        every { reportSyncDiagnostic(any()) } just Runs
         try {
             val attempt = mockk<NativeLoginAttempt>()
             val fresh = mockk<NativeLoginAttempt>()
@@ -203,6 +319,7 @@ class ObesViewModelTest {
             coVerify(exactly = 1) { direct.signIn(any(), any(), any(), any(), any()) }
             coVerify(exactly = 0) { credentials.rememberIfAllowed(any(), any(), any(), any()) }
         } finally {
+            unmockkStatic(::reportSyncDiagnostic)
             releaseModel()
         }
     }
@@ -385,7 +502,7 @@ class ObesViewModelTest {
     }
 
     private fun model(): ObesViewModel {
-        every { credentials.hasCredentials } returns flowOf(false)
+        every { credentials.hasCredentialsFor(any()) } returns flowOf(false)
         every { repo.observe(any()) } returns flowOf(CachedAcademics())
         every { repo.observe(real) } returns cache
         every { repo.observe(demo) } returns flowOf(CachedAcademics())

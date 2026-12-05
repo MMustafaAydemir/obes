@@ -29,6 +29,28 @@ class ProlizParserTest {
     }
 
     @Test
+    fun `grade rows keep optional credit weights and suppress provisional letters`() {
+        val html = """
+            <select id="cmbDonemler"><option selected value="20252">2025-2026 Bahar</option></select>
+            <table id="grd_not_listesi">
+              <tr><th>Şb</th><th>Ders Kodu</th><th>Ders Adı</th><th>Sonuç</th><th>Sınav</th>
+                  <th>Ort</th><th>Harf</th><th>Durum</th><th></th><th>AKTS</th><th>Yerel Kredi</th></tr>
+              <tr><td>1</td><td></td><td>Örnek Ders</td><td>Sonuçlandırılmadı</td><td><span>Vize: 75</span></td>
+                  <td>80</td><td>BB</td><td>-</td><td></td><td>6</td><td>3,5</td></tr>
+              <tr><td>1</td><td>EX102</td><td>İkinci Ders</td><td>Sonuçlandırıldı</td><td></td>
+                  <td>80</td><td>BB</td><td>Geçti</td><td></td><td>5</td><td>2</td></tr>
+            </table>
+        """.trimIndent()
+        val (pending, finalized) = GradeParser(pages.getValue("grades")).parse(html).items
+        assertEquals("", pending.courseCode)
+        assertEquals(75.0, pending.midterm)
+        assertEquals(3.5, pending.credits)
+        assertEquals(6.0, pending.ects)
+        assertNull(pending.letterGrade)
+        assertEquals("BB", finalized.letterGrade)
+    }
+
+    @Test
     fun `schedule reads one responsive layout and pairs courses with their day and time`() {
         val result = ScheduleParser(pages.getValue("schedule")).parse(fixture("ders_programi"))
         assertEquals("20261", result.term.key)

@@ -41,17 +41,20 @@ class ProlizObsAcademicSourceTest {
     }
 
     @Test
-    fun `fetches grade history and attendance pages through profile configured postbacks`() = runTest {
+    fun `full sync requests only grades schedule and attendance including postbacks`() = runTest {
         val profile = samsunProfile()
         val account = StudyAccount.Real(profile.id, "local")
         val grades = "/oibs/std/not_listesi_op.aspx"
         val attendance = "/oibs/std/ders_yoklama_durum.aspx"
         val schedule = "/oibs/std/std_time_table.aspx"
         val posted = mutableListOf<Pair<String, String>>()
+        val requested = mutableListOf<String>()
         val names = mapOf(grades to "not_listesi", attendance to "devamsizlik", schedule to "ders_programi")
 
         OfflineHttp { request ->
             val path = request.url.encodedPath
+            requested += path
+            check(path in names) { "Unexpected academic request: $path" }
             val form = request.body as? FormBody
             val fields = if (form == null) emptyMap() else
                 (0 until form.size).associate { form.name(it) to form.value(it) }
@@ -91,6 +94,8 @@ class ProlizObsAcademicSourceTest {
             assertEquals(32, result.attendance.size)
             assertTrue(result.courses.all { it.localCredits != null })
         }
+        assertEquals(setOf(grades, attendance, schedule), requested.toSet())
+        assertTrue(requested.none { it.endsWith("/ogrenci_donem_ortalamalari.aspx") })
         assertEquals(2, posted.count { it == ("cmbDonemler" to "20252") })
         assertEquals(2, posted.count { it.second == "2" })
     }

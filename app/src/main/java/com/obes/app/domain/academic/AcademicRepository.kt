@@ -2,11 +2,24 @@ package com.obes.app.domain.academic
 
 import com.obes.app.domain.profile.UniversityProfile
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class AccountSlot {
+    PRIMARY, SECONDARY;
+
+    fun accountId(uuid: String): String = if (this == SECONDARY) "secondary:$uuid" else uuid
+
+    companion object {
+        internal fun forAccountId(id: String): AccountSlot = if (id.startsWith("secondary:")) SECONDARY else PRIMARY
+    }
+}
 
 sealed interface StudyAccount {
     val profileId: String
 
     data class Real(override val profileId: String, val localId: String) : StudyAccount {
+        val slot get() = AccountSlot.forAccountId(localId)
         init {
             require(localId.isNotBlank() && !localId.startsWith("demo:"))
         }
@@ -36,6 +49,7 @@ internal const val MANUAL_COOLDOWN_MS = 30_000L
 data class CachedAcademics(
     val data: AcademicSnapshot = AcademicSnapshot(),
     val sync: SyncStatus = SyncStatus(),
+    val averages: LocalAverages = LocalAverages(),
 )
 
 enum class SyncTrigger { MANUAL, BACKGROUND, GRADE_CHECK }

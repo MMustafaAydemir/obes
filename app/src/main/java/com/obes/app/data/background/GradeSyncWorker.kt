@@ -8,6 +8,7 @@ import androidx.work.WorkerParameters
 import com.obes.app.data.profile.LocalPreferencesStore
 import com.obes.app.data.session.ObsCookieStore
 import com.obes.app.domain.academic.AcademicRepository
+import com.obes.app.domain.academic.AccountSlot
 import com.obes.app.domain.academic.SessionStatus
 import com.obes.app.domain.academic.StudyAccount
 import com.obes.app.domain.academic.SyncErrorCode
@@ -45,12 +46,28 @@ internal class GradeSyncCheck @Inject constructor(
 
     private suspend fun checkGrades(): Result {
         val settings = preferences.data.first()
-        val account = settings.active as? StudyAccount.Real ?: return Result.success()
-        if (!settings.gradeCheckInterval.enabled || !notifications.canNotifyGrades()) return Result.success()
+        if (settings.demoProfile != null || !settings.gradeCheckInterval.enabled || !notifications.canNotifyGrades()) {
+            return Result.success()
+        }
+        val profilesById = profiles.load().associateBy { it.id }
+        var retry = false
+        for (slot in AccountSlot.entries) {
+            val account = settings.account(slot) ?: continue
+            val profile = profilesById[account.profileId] ?: continue
+            val result = try {
+                checkAccount(account, profile)
+            } catch (_: IOException) {
+                Result.retry()
+            }
+            if (result == Result.retry()) retry = true
+        }
+        return if (retry) Result.retry() else Result.success()
+    }
 
+    private suspend fun checkAccount(account: StudyAccount.Real, profile: com.obes.app.domain.profile.UniversityProfile): Result {
+        if (!preferences.data.first().allows(account)) return Result.success()
         val previous = academics.observe(account).first()
         if (previous.sync.session != SessionStatus.ACTIVE) return Result.success()
-        val profile = profiles.load().find { it.id == account.profileId } ?: return Result.success()
         if (!cookies.hasSession(profile, account.localId)) return Result.success()
         if (!preferences.data.first().allows(account)) return Result.success()
 
@@ -58,12 +75,12 @@ internal class GradeSyncCheck @Inject constructor(
             is SyncResult.Updated -> {
                 if (result.gradeChanges.isNotEmpty() &&
                     preferences.data.first().allows(account)) {
-                    notifications.gradesUpdated()
+                    notifications.gradesUpdated(account.slot)
                 }
                 Result.success()
             }
             SyncResult.SessionExpired -> {
-                if (notifications.canNotifyExpiry() && claimExpiryNotice(account)) notifications.sessionExpired()
+                if (notifications.canNotifyExpiry() && claimExpiryNotice(account)) notifications.sessionExpired(account.slot)
                 Result.success()
             }
             is SyncResult.Unavailable -> if (result.code.isTransient()) Result.retry() else Result.success()
@@ -74,9 +91,9 @@ internal class GradeSyncCheck @Inject constructor(
     private suspend fun claimExpiryNotice(account: StudyAccount.Real): Boolean {
         var claimed = false
         preferences.update { current ->
-            if (current.allows(account) && current.expiryNoticeAccountId != account.localId) {
+            if (current.allows(account) && current.expiryNotice(account.slot) != account.localId) {
                 claimed = true
-                current.copy(expiryNoticeAccountId = account.localId)
+                current.withExpiryNotice(account.slot, account.localId)
             } else {
                 current
             }
@@ -85,7 +102,7 @@ internal class GradeSyncCheck @Inject constructor(
     }
 
     private fun LocalPreferences.allows(account: StudyAccount.Real): Boolean =
-        gradeCheckInterval.enabled && active == account
+        gradeCheckInterval.enabled && demoProfile == null && account(account.slot) == account
 
     private fun SyncErrorCode.isTransient(): Boolean {
         val status = value.removePrefix("HTTP_STATUS_").toIntOrNull()

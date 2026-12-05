@@ -3,7 +3,12 @@ package com.obes.app.domain.academic
 import java.time.DayOfWeek
 import java.time.LocalTime
 
-data class CourseId(val term: String, val code: String, val section: String)
+data class CourseId(val term: String, val code: String, val section: String, val nameKey: String = "") {
+    companion object {
+        internal fun from(term: String, code: String, section: String, name: String): CourseId =
+            CourseId(term, code, section, if (code.isBlank()) name.normalizedCourseName() else "")
+    }
+}
 
 data class PublishedGrade(
     val midterm: Double? = null,

@@ -16,12 +16,13 @@ class SessionExpiryInterceptor(profile: UniversityProfile) : Interceptor {
     private val loginUrl = profile.loginUrl.toHttpUrl()
     private val signature = profile.login.selectors["expirySignature"]
     private val submit = profile.login.selectors["expirySubmit"]
+    private val expiryError = profile.login.selectors["expiryError"]
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val response = chain.proceed(chain.request())
         try {
             val redirect = response.header("Location")?.let(response.request.url::resolve)
-            if (redirectsToLogin(response) || showsLoginForm(response)) {
+            if (redirectsToLogin(response) || showsExpiredSession(response)) {
                 throw SessionExpiredException(ObsRequestTrace(response.request.url, redirect, response.code))
             }
             return response
@@ -38,14 +39,15 @@ class SessionExpiryInterceptor(profile: UniversityProfile) : Interceptor {
             loginUrl.encodedPath.equals(destination.encodedPath, ignoreCase = true)
     }
 
-    private fun showsLoginForm(response: Response): Boolean {
-        val selector = signature ?: return false
+    private fun showsExpiredSession(response: Response): Boolean {
+        if (signature == null && expiryError == null) return false
         if (response.code in 300..399) return false
         val content = response.body ?: return false
         val contentType = content.contentType()
         if (contentType != null && contentType.subtype !in setOf("html", "xhtml+xml")) return false
         val document = Jsoup.parse(response.peekBody(512L * 1024).string())
-        return document.selectFirst(selector) != null &&
-            (submit == null || document.selectFirst(submit) != null)
+        return (signature != null && document.selectFirst(signature) != null &&
+            (submit == null || document.selectFirst(submit) != null)) ||
+            (expiryError != null && document.selectFirst(expiryError) != null)
     }
 }

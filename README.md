@@ -5,7 +5,8 @@ OBES, Proliz tabanlı öğrenci bilgi sistemleri için çevrimdışı kullanıla
 ## Özellikler
 
 - Dönem notları, haftalık ders programı ve devamsızlık takibi
-- Harf notu ve ağırlıklı sınav puanıyla AGNO/DNO simülasyonu
+- Kesinleşmiş harf notlarından yerel kredi veya AKTS ağırlıklı dönem, yıl ve genel ortalamalar
+- Harf notu ve ağırlıklı sınav puanıyla canlı AGNO simülasyonu
 - Kayıtlı verilerle çevrimdışı kullanım ve ayrı bir sentetik Demo modu
 - İsteğe bağlı arka plan not kontrolü ve yerel Android bildirimleri
 

@@ -6,6 +6,7 @@ import com.google.crypto.tink.Aead
 import com.obes.app.core.crypto.EncryptedJsonSerializer
 import com.obes.app.core.crypto.credentialsAead
 import com.obes.app.domain.academic.StudyAccount
+import com.obes.app.domain.academic.AccountSlot
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -19,16 +20,17 @@ class EncryptedCredentialStore internal constructor(
     private val store: DataStore<CredentialVault>,
     private val serializer: EncryptedCredentialSerializer,
 ) {
-    val hasCredentials = store.data.map { it.record?.allowRenewal == true }
+    internal fun hasCredentialsFor(account: StudyAccount.Real) =
+        store.data.map { it.forAccount(account)?.canRenew(account) == true }
 
     internal suspend fun canRenew(account: StudyAccount.Real): Boolean =
-        store.data.first().record?.canRenew(account) == true
+        store.data.first().forAccount(account)?.canRenew(account) == true
 
     internal suspend fun <T : Any> useForRenewal(
         account: StudyAccount.Real,
         authenticate: suspend (String, String) -> T,
     ): T? {
-        val record = store.data.first().record?.takeIf { it.canRenew(account) } ?: return null
+        val record = store.data.first().forAccount(account)?.takeIf { it.canRenew(account) } ?: return null
         val credentials = serializer.open(record.ciphertext)
         return authenticate(credentials.username, credentials.password)
     }
@@ -43,26 +45,26 @@ class EncryptedCredentialStore internal constructor(
         require(username.isNotBlank() && password.isNotEmpty())
         val ciphertext = withContext(Dispatchers.IO) { serializer.seal(username, password) }
         val record = CredentialRecord(account.profileId, account.localId, true, ciphertext)
-        store.updateData { CredentialVault(record) }
-    }
-
-    suspend fun clear() {
-        store.updateData { CredentialVault() }
+        store.updateData { it.withRecord(account.slot, record) }
     }
 
     internal suspend fun clearFor(account: StudyAccount.Real) {
         store.updateData { state ->
-            if (state.record?.belongsTo(account) == true) CredentialVault() else state
+            if (state.forAccount(account)?.belongsTo(account) == true) state.withRecord(account.slot, null) else state
         }
     }
 }
 
 @Serializable
-internal class CredentialVault(
+internal data class CredentialVault(
     val record: CredentialRecord? = null,
     // Read credentials saved by the first v1.1 build. New writes use the sealed record.
     val credentials: SavedCredentials? = null,
+    val secondary: CredentialRecord? = null,
 ) {
+    fun forAccount(account: StudyAccount.Real) = if (account.slot == AccountSlot.PRIMARY) record else secondary
+    fun withRecord(slot: AccountSlot, value: CredentialRecord?) =
+        if (slot == AccountSlot.PRIMARY) copy(record = value, credentials = null) else copy(secondary = value)
     override fun toString(): String = "CredentialVault(redacted)"
 }
 
@@ -107,9 +109,9 @@ internal class EncryptedCredentialSerializer(
     override suspend fun readFrom(input: InputStream): CredentialVault {
         val stored = vault.readFrom(input)
         val legacy = stored.credentials ?: return stored
-        return CredentialVault(stored.record ?: CredentialRecord(
+        return stored.copy(record = stored.record ?: CredentialRecord(
             legacy.profileId, legacy.accountId, legacy.allowRenewal, seal(legacy.username, legacy.password),
-        ))
+        ), credentials = null)
     }
 
     override suspend fun writeTo(t: CredentialVault, output: OutputStream) = vault.writeTo(t, output)

@@ -45,7 +45,8 @@ internal class ProlizObsAcademicSource @Inject constructor(private val clients: 
 
     override suspend fun fetchGrades(account: StudyAccount.Real, profile: UniversityProfile): AcademicSnapshot =
         withContext(Dispatchers.IO) {
-            val grades = clients.create(profile, account.localId).gradeTerms(profile)
+            val client = clients.create(profile, account.localId)
+            val grades = client.gradeTerms(profile)
             assembleSnapshot(grades, schedule = null, attendance = emptyList()).copy(gradesOnly = true)
         }
 
@@ -93,7 +94,9 @@ internal class BundledDemoAcademicSource @Inject constructor(
 
 internal fun readDemoSnapshot(profile: UniversityProfile, read: (String) -> String): AcademicSnapshot =
     assembleSnapshot(
-        listOf(GradeParser(profile.pages.getValue("grades")).parse(read("not_listesi"))),
+        listOf("not_listesi_20241", "not_listesi_20251", "not_listesi_20252", "not_listesi").map { name ->
+            GradeParser(profile.pages.getValue("grades")).parse(read(name))
+        },
         ScheduleParser(profile.pages.getValue("schedule")).parse(read("ders_programi")),
         listOf(AttendanceParser(profile.pages.getValue("attendance")).parse(read("devamsizlik"))),
     )
@@ -117,7 +120,7 @@ private fun WebFormsPage.control(key: String): SelectControl? {
 }
 
 private suspend fun WebFormsPostBackClient.choose(page: WebFormsPage, key: String, option: String): WebFormsPage {
-    val control = page.control(key) ?: throw ProlizFormatException("Missing OBS selection control.")
+    val control = page.parse { control(key) } ?: throw ProlizFormatException("Missing OBS selection control.")
     if (option !in control.remaining) throw ProlizFormatException("Missing OBS selection option.")
     return postBack(page, control.name, fieldOverrides = mapOf(control.name to option))
 }
@@ -129,7 +132,7 @@ private fun assembleSnapshot(
 ): AcademicSnapshot {
     val courses = linkedMapOf<CourseId, Course>()
     for (page in grades) for (row in page.items) {
-        val id = CourseId(page.term.key, row.courseCode, row.section)
+        val id = CourseId.from(page.term.key, row.courseCode, row.section, row.courseName)
         courses[id] = Course(id, row.courseName, row.credits, row.ects, PublishedGrade(
             row.midterm, row.finalExam, row.makeup, row.letterGrade, row.average,
         ))

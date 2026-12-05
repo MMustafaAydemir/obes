@@ -12,6 +12,7 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 class WebFormsPage internal constructor(
@@ -86,44 +87,72 @@ class WebFormsPostBackClient internal constructor(
     }
 
     private suspend fun resolveMenu(definition: ObsPage, menu: ObsMenuRoute): HtmlResponse {
-        val shell = get(profile.resolvePath(menu.shellPath).toHttpUrl())
-        val attributes = listOf(menu.linkAttribute) + menu.linkAttributes
-        val destination = Jsoup.parse(shell.html).select(menu.linkSelector).firstNotNullOfOrNull { element ->
-            attributes.firstNotNullOfOrNull { attribute -> menuTarget(element.attr(attribute)) }
-        } ?: throw ObsAccessException(SyncErrorCode.MENU_RESOLVE_FAILED, shell.trace)
+        val url = profile.resolvePath(menu.shellPath).toHttpUrl()
+        val shell = get(url)
+        val document = Jsoup.parse(shell.html)
+        if (definition.hasContentSignature && shell.matches(definition, document)) return shell
+        val attributes = (listOf(menu.linkAttribute) + menu.linkAttributes).distinct()
+        val targets = document.select(menu.linkSelector).flatMap { item ->
+            attributes.mapNotNull { menuTarget(item.attr(it)) }
+        }
+        val destination = targets.firstOrNull { it is MenuTarget.Url } ?: targets.firstOrNull()
+            ?: throw menuFailure(shell)
 
-        val wrapper = when (destination) {
+        var page = when (destination) {
             is MenuTarget.Url -> get(resolveMenuUrl(shell, destination.reference))
             is MenuTarget.PostBack -> {
                 if (menu.formSelectors.isEmpty()) {
-                    throw ObsAccessException(SyncErrorCode.MENU_RESOLVE_FAILED, shell.trace)
+                    throw menuFailure(shell)
                 }
                 val form = ObsPage(path = menu.shellPath, selectors = menu.formSelectors)
                 val result = postBack(WebFormsPage(shell.html, shell.url, form), destination.target, destination.argument)
                 HtmlResponse(200, null, result.url, result.html)
             }
         }
-        val iframeSelector = menu.iframeSelector ?: return wrapper.requireContent(definition)
-        // Profiles with an iframe may still receive the actual content directly after a menu click.
-        if (definition.selectors["contentSignature"] != null && wrapper.matches(definition)) return wrapper
-        val frame = Jsoup.parse(wrapper.html).selectFirst(iframeSelector)?.attr("src")?.takeIf(String::isNotBlank)
-            ?: throw ObsAccessException(SyncErrorCode.MENU_RESOLVE_FAILED, wrapper.trace)
-        return get(resolveMenuUrl(wrapper, frame)).requireContent(definition)
+
+        val visited = hashSetOf(page.url)
+        repeat(4) { hop ->
+            val content = Jsoup.parse(page.html)
+            if ((definition.hasContentSignature || menu.iframeSelector == null || hop > 0) &&
+                page.matches(definition, content)
+            ) return page
+            val frame = menu.iframeSelector?.let(content::select)?.firstNotNullOfOrNull { element ->
+                sequenceOf(element.attr("src"), element.attr("data-src"))
+                    .map(String::trim).firstOrNull { it.isNotEmpty() && !it.equals("about:blank", true) }
+            }
+            val reference = frame ?: content.wrapperRedirect() ?: throw menuFailure(page)
+            val next = resolveMenuUrl(page, reference)
+            if (hop == 3 || !visited.add(next)) throw menuFailure(page, next)
+            page = get(next)
+        }
+        error("Unreachable OBS wrapper limit.")
     }
 
-    private fun HtmlResponse.requireContent(definition: ObsPage): HtmlResponse {
-        if (!matches(definition)) throw ObsAccessException(SyncErrorCode.MENU_RESOLVE_FAILED, trace)
-        return this
-    }
+    private val ObsPage.hasContentSignature: Boolean get() = "contentSignature" in selectors
 
-    private fun HtmlResponse.matches(definition: ObsPage): Boolean =
-        definition.selectors["contentSignature"]?.let { Jsoup.parse(html).selectFirst(it) != null } ?: true
+    private fun HtmlResponse.matches(definition: ObsPage, document: Document = Jsoup.parse(html)): Boolean =
+        definition.selectors["contentSignature"]?.let { document.selectFirst(it) != null } ?: true
 
     private fun resolveMenuUrl(page: HtmlResponse, reference: String): HttpUrl = try {
         page.url.resolveObsUrl(reference)
     } catch (failure: IOException) {
         if (failure is ObsAccessException) throw failure
-        throw ObsAccessException(SyncErrorCode.MENU_RESOLVE_FAILED, page.trace.copy(redirect = page.url.resolve(reference)), failure)
+        throw menuFailure(page, page.url.resolve(reference), failure)
+    }
+
+    private fun menuFailure(
+        page: HtmlResponse,
+        redirect: HttpUrl? = null,
+        cause: IOException? = null,
+    ) = ObsAccessException(SyncErrorCode.MENU_RESOLVE_FAILED, page.trace.copy(redirect = redirect), cause)
+
+    private fun Document.wrapperRedirect(): String? {
+        val refresh = select("meta[http-equiv=refresh][content]").firstNotNullOfOrNull {
+            refreshTarget.matchEntire(it.attr("content").trim())?.groupValues?.get(1)?.trim(' ', '\'', '"')
+        }
+        return refresh ?: select("script:not([src])").mapNotNull {
+            wrapperLocation.matchEntire(it.data().trim())?.groupValues?.get(2)
+        }.distinct().singleOrNull()
     }
 
     private fun menuTarget(value: String): MenuTarget? {
@@ -212,6 +241,8 @@ class WebFormsPostBackClient internal constructor(
     }
 
     private companion object {
+        val refreshTarget = Regex("""(?:0|1)\s*;\s*url\s*=\s*(.+)""", RegexOption.IGNORE_CASE)
+        val wrapperLocation = Regex("""(?:window\.)?location(?:\.href)?\s*=\s*(['"])([^'"\r\n]+)\1\s*;?""")
         val menuFallbackStatuses = setOf(400, 401, 403, 404, 405, 409, 500)
         val postBackTarget = Regex("""__doPostBack\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)""")
         val quotedPage = Regex("""['"]([^'"\s]+\.aspx(?:\?[^'"]*)?)['"]""", RegexOption.IGNORE_CASE)

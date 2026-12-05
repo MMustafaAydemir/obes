@@ -2,6 +2,7 @@ package com.obes.app.data.remote
 
 import com.obes.app.data.session.ObsCookieStore
 import com.obes.app.data.session.PersistentCookieJar
+import com.obes.app.domain.academic.AccountSlot
 import com.obes.app.domain.academic.SyncErrorCode
 import com.obes.app.domain.profile.NativeLoginForm
 import com.obes.app.domain.profile.UniversityProfile
@@ -49,6 +50,7 @@ internal class NativeLoginAttempt(
     val action: HttpUrl,
     val fields: List<Pair<String, String>>,
     val referer: HttpUrl = action,
+    val slot: AccountSlot = AccountSlot.PRIMARY,
 ) {
     val submitted = AtomicBoolean(false)
     override fun toString(): String = "NativeLoginAttempt(redacted)"
@@ -58,7 +60,9 @@ class ProlizDirectLoginClient @Inject constructor(
     private val clients: ObsClientFactory,
     private val cookies: ObsCookieStore,
 ) {
-    internal suspend fun prepare(profile: UniversityProfile): NativeLoginAttempt = withContext(Dispatchers.IO) {
+    internal suspend fun prepare(
+        profile: UniversityProfile, slot: AccountSlot = AccountSlot.PRIMARY,
+    ): NativeLoginAttempt = withContext(Dispatchers.IO) {
         val config = profile.nativeLogin ?: throw InteractiveLoginRequiredException(NativeLoginFailure.NO_FORM)
         val loginUrl = profile.loginUrl.toHttpUrl()
         val jar = cookies.openTemporary(profile)
@@ -126,7 +130,7 @@ class ProlizDirectLoginClient @Inject constructor(
             ) throw error
             body.bytes().takeIf { it.isNotEmpty() } ?: throw error
         }
-        NativeLoginAttempt(profile, image, jar, transport, action, fields, page.url)
+        NativeLoginAttempt(profile, image, jar, transport, action, fields, page.url, slot)
     }
 
     internal suspend fun signIn(
@@ -136,6 +140,7 @@ class ProlizDirectLoginClient @Inject constructor(
         password: String,
         answer: String,
     ) {
+        attempt.checkSlot(accountId)
         authenticate(attempt, username, password, answer)
         persistSession(attempt, accountId)
     }
@@ -203,7 +208,12 @@ class ProlizDirectLoginClient @Inject constructor(
     }
 
     internal suspend fun persistSession(attempt: NativeLoginAttempt, accountId: String) {
+        attempt.checkSlot(accountId)
         cookies.open(attempt.profile, accountId).importSession(attempt.jar, attempt.transport.userAgent)
+    }
+
+    private fun NativeLoginAttempt.checkSlot(accountId: String) {
+        if (slot != AccountSlot.forAccountId(accountId)) throw NativeLoginException(NativeLoginFailure.CHALLENGE_USED)
     }
 
     private suspend fun fetchPage(

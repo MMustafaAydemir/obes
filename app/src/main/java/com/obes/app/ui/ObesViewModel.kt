@@ -13,6 +13,7 @@ import com.obes.app.data.remote.InvalidCredentialsException
 import com.obes.app.data.remote.InteractiveLoginRequiredException
 import com.obes.app.data.remote.NativeLoginException
 import com.obes.app.data.remote.NativeLoginFailure
+import com.obes.app.data.remote.SyncDiagnostic
 import com.obes.app.data.remote.diagnoseSync
 import com.obes.app.data.remote.reportSyncDiagnostic
 import com.obes.app.data.session.ObsCookieStore
@@ -54,14 +55,27 @@ data class ObesUiState(
     val controls: AcademicControls = AcademicControls(),
     val busy: Boolean = false,
 ) {
-    val profile: UniversityProfile? get() = profiles.find { it.id == (preferences.active?.profileId ?: preferences.selectedProfile) }
+    val averages get() = cached.averages[controls.basis]
+    internal val termsNewestFirst: List<AcademicPeriod> get() = cached.data.termLabels
+        .map { (key, label) -> AcademicPeriod.parse(key, label) }.sortedWith(AcademicPeriod.chronological.reversed())
+    internal val latestGradedTerm get() = termsNewestFirst.firstOrNull { averages.terms[it.key] != null }?.key
+    internal val latestGradedYear get() = averages.years.keys.filter { averages.years[it] != null }.maxOrNull()
+    val profile: UniversityProfile? get() = profiles.find { it.id == (preferences.active?.profileId ?: preferences.loginProfile) }
         ?: profiles.firstOrNull()
-    val loginProfile: UniversityProfile? get() = profiles.find { it.id == preferences.selectedProfile } ?: profile
+    val loginProfile: UniversityProfile? get() = profiles.find { it.id == preferences.loginProfile } ?: profile
     val term: String? get() = controls.term?.takeIf { it in cached.data.termLabels }
-        ?: cached.data.scheduleTerm ?: cached.data.termLabels.keys.maxOrNull()
+        ?: cached.data.scheduleTerm ?: termsNewestFirst.firstOrNull()?.key
+    internal val termYear: String? get() = term?.let { AcademicPeriod.parse(it, cached.data.termLabels[it].orEmpty()).academicYear }
 }
 
-class NativeLoginUi(val image: ByteArray? = null, val error: String? = null, val loading: Boolean = false)
+internal data class NativeLoginTarget(val slot: AccountSlot, val profileId: String)
+
+internal class NativeLoginUi(
+    val image: ByteArray? = null,
+    val error: String? = null,
+    val loading: Boolean = false,
+    val target: NativeLoginTarget? = null,
+)
 
 internal enum class QuickReAuthPhase { LOADING, READY, VERIFYING }
 
@@ -92,26 +106,30 @@ class ObesViewModel @Inject constructor(
     private val renewal: NativeSessionRenewal,
 ) : ViewModel() {
     private val available = MutableStateFlow<List<UniversityProfile>?>(null)
-    private val controls = MutableStateFlow(AcademicControls())
+    private val controls = MutableStateFlow<Map<StudyAccount?, AcademicControls>>(emptyMap())
     private val busy = MutableStateFlow(false)
     private val messages = MutableSharedFlow<ObesEvent>(extraBufferCapacity = 4)
     val events = messages.asSharedFlow()
     private var nativeAttempt: NativeLoginAttempt? = null
     private var nativeChallengeJob: Job? = null
+    private var nativeScreen: Any? = null
+    private var nativeGeneration = 0L
     private val native = MutableStateFlow(NativeLoginUi())
-    val nativeLogin = native.asStateFlow()
+    internal val nativeLogin = native.asStateFlow()
     private val quick = MutableStateFlow<QuickReAuthUi?>(null)
     internal val quickReAuth = quick.asStateFlow()
     private var quickAccount: StudyAccount.Real? = null
     private var quickAttempt: NativeLoginAttempt? = null
     private var quickJob: Job? = null
-    val hasSavedCredentials = credentialStore.hasCredentials.catch { error ->
-        if (error is IOException) emit(false) else throw error
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
-
     private val stored = preferences.data.catch { error ->
         if (error is IOException) emit(LocalPreferences()) else throw error
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val hasSavedCredentials = stored.map { it?.active as? StudyAccount.Real }.distinctUntilChanged()
+        .flatMapLatest { account ->
+            if (account == null) flowOf(false) else credentialStore.hasCredentialsFor(account).onStart { emit(false) }
+        }.catch { error -> if (error is IOException) emit(false) else throw error }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     private val cache = stored.map { it?.active }.distinctUntilChanged().flatMapLatest { account ->
         if (account == null) flowOf(account to CachedAcademics())
@@ -121,7 +139,7 @@ class ObesViewModel @Inject constructor(
         val settings = stored ?: LocalPreferences()
         ObesUiState(
             profiles != null && stored != null, profiles.orEmpty(), settings,
-            cached.takeIf { scope == settings.active } ?: CachedAcademics(), controls, busy,
+            cached.takeIf { scope == settings.active } ?: CachedAcademics(), controls[settings.active] ?: AcademicControls(), busy,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ObesUiState())
 
@@ -140,27 +158,55 @@ class ObesViewModel @Inject constructor(
     fun selectProfile(id: String) {
         if (state.value.loginProfile?.id == id) return
         clearNativeLogin()
-        changePreferences { it.copy(selectedProfile = id) }
+        changePreferences { it.selectProfile(id) }
     }
     fun setTheme(mode: ThemeMode) = changePreferences { it.copy(theme = mode) }
     fun setDynamic(value: Boolean) = changePreferences { it.copy(dynamicColor = value) }
     fun setGradeInterval(interval: GradeCheckInterval) = changePreferences { it.copy(gradeCheckInterval = interval) }
-    fun openNotificationGrades() {
-        if (state.value.preferences.active != null) {
-            selectTab(ObesTab.GRADES)
-            messages.tryEmit(ObesEvent.ShowHome)
+    fun openNotificationGrades(slot: AccountSlot = AccountSlot.PRIMARY) {
+        viewModelScope.launch {
+            val current = stored.filterNotNull().first()
+            val account = current.account(slot) ?: return@launch
+            perform("Bölüm açılamadı.") {
+                if (stored.value?.account(slot) != account) return@perform
+                changeWorkspace(slot, showGrades = true)
+            }
         }
     }
-    fun selectTab(tab: ObesTab) = controls.update { it.copy(tab = tab) }
-    fun selectTerm(term: String) = controls.update { it.copy(term = term) }
-    fun setSimulator(value: Boolean) = controls.update { it.copy(simulator = value) }
-    fun setBasis(value: CreditBasis) = controls.update { it.copy(basis = value) }
-    fun resetPredictions() = controls.update { it.copy(predictions = SimulationState()) }
-    fun predict(course: CourseId, prediction: GradePrediction?) =
-        controls.update { it.copy(predictions = it.predictions.withPrediction(course, prediction)) }
 
-    fun openBrowser() {
-        if (!busy.value && state.value.loginProfile != null) messages.tryEmit(ObesEvent.ShowBrowser)
+    fun toggleWorkspace() {
+        val current = stored.value ?: return
+        val slot = if (current.activeSlot == AccountSlot.PRIMARY) AccountSlot.SECONDARY else AccountSlot.PRIMARY
+        perform("Bölüm açılamadı.") { changeWorkspace(slot) }
+    }
+
+    private suspend fun changeWorkspace(slot: AccountSlot, showGrades: Boolean = false) {
+        clearNativeLogin()
+        preferences.update { it.copy(activeSlot = slot, demoProfile = null) }
+        val next = stored.filterNotNull().first { it.activeSlot == slot && it.demoProfile == null }
+        if (showGrades) controls.update { it + (next.active to (it[next.active] ?: AcademicControls()).copy(tab = ObesTab.GRADES)) }
+        if (next.real == null) loadNativeChallenge(slot)
+        messages.emit(if (next.real == null) ObesEvent.ShowLogin else ObesEvent.ShowHome)
+    }
+
+    private fun updateControls(transform: (AcademicControls) -> AcademicControls) {
+        val account = stored.value?.active
+        controls.update { it + (account to transform(it[account] ?: AcademicControls())) }
+    }
+
+    fun selectTab(tab: ObesTab) = updateControls { it.copy(tab = tab) }
+    fun selectTerm(term: String) = updateControls { it.copy(term = term) }
+    fun setSimulator(value: Boolean) = updateControls { it.copy(simulator = value) }
+    fun setBasis(value: CreditBasis) = updateControls { it.copy(basis = value) }
+    fun resetPredictions() = updateControls { it.copy(predictions = SimulationState()) }
+    fun predict(course: CourseId, prediction: GradePrediction?) =
+        updateControls { it.copy(predictions = it.predictions.withPrediction(course, prediction)) }
+
+    fun openBrowser(slot: AccountSlot = state.value.preferences.activeSlot) {
+        if (!busy.value && currentLoginProfile(slot) != null) {
+            clearNativeLogin()
+            messages.tryEmit(ObesEvent.ShowBrowser)
+        }
     }
 
     fun openLogin() {
@@ -171,54 +217,104 @@ class ObesViewModel @Inject constructor(
         if (!busy.value && state.value.preferences.active != null) messages.tryEmit(ObesEvent.ShowHome)
     }
 
-    fun clearNativeLogin() {
+    internal fun attachNativeLogin(owner: Any, slot: AccountSlot, profileId: String) {
+        val profile = currentLoginProfile(slot)?.takeIf { it.id == profileId } ?: return
+        nativeScreen = owner
+        if (native.value.target != NativeLoginTarget(slot, profileId)) loadNativeChallenge(slot, profile.id)
+    }
+
+    internal fun detachNativeLogin(owner: Any) {
+        if (nativeScreen === owner) clearNativeLogin()
+    }
+
+    private fun clearNativeLogin() {
+        nativeScreen = null
+        nativeGeneration++
         nativeChallengeJob?.cancel()
         nativeChallengeJob = null
         nativeAttempt = null
         native.value = NativeLoginUi()
     }
 
-    fun loadNativeChallenge() {
-        val profile = state.value.loginProfile?.takeIf { it.nativeLogin != null } ?: return
-        if (nativeChallengeJob?.isActive == true) return
-        nativeChallengeJob = viewModelScope.launch { prepareNativeChallenge(profile) }
+    private fun currentLoginProfile(slot: AccountSlot): UniversityProfile? {
+        val current = stored.value?.takeIf { it.activeSlot == slot } ?: return null
+        val profiles = available.value.orEmpty()
+        return profiles.find { it.id == current.loginProfile }
+            ?: profiles.find { it.id == current.active?.profileId }
+            ?: profiles.firstOrNull()
     }
 
-    private suspend fun prepareNativeChallenge(profile: UniversityProfile, notice: String? = null) {
+    fun loadNativeChallenge(slot: AccountSlot = state.value.preferences.activeSlot, profileId: String? = null) {
+        val profile = currentLoginProfile(slot)?.takeIf {
+            it.nativeLogin != null && (profileId == null || it.id == profileId)
+        } ?: return
+        val target = NativeLoginTarget(slot, profile.id)
+        if (nativeChallengeJob?.isActive == true && native.value.target == target) return
+        nativeChallengeJob?.cancel()
+        val generation = beginNativeChallenge(target)
+        nativeChallengeJob = viewModelScope.launch { prepareNativeChallenge(profile, target, generation) }
+    }
+
+    private fun beginNativeChallenge(target: NativeLoginTarget, notice: String? = null): Long {
         nativeAttempt = null
-        native.value = NativeLoginUi(error = notice, loading = true)
+        native.value = NativeLoginUi(error = notice, loading = true, target = target)
+        return ++nativeGeneration
+    }
+
+    private suspend fun prepareNativeChallenge(
+        profile: UniversityProfile, target: NativeLoginTarget, generation: Long, notice: String? = null,
+    ) {
+        fun ownsChallenge() = nativeGeneration == generation && currentLoginProfile(target.slot)?.id == target.profileId
         try {
-            val pending = directLogin.prepare(profile)
-            if (state.value.loginProfile?.id == profile.id) {
+            val pending = directLogin.prepare(profile, target.slot)
+            if (ownsChallenge()) {
                 nativeAttempt = pending
-                native.value = NativeLoginUi(pending.image, notice)
+                native.value = NativeLoginUi(pending.image, notice, target = target)
+                reportNativeLogin(SyncErrorCode.DIRECT_LOGIN_CAPTCHA_READY, target.slot)
             }
         } catch (failure: IOException) {
-            val message = nativeLoginError(profile, failure, "Güvenlik görseli açılamadı")
-            if (state.value.loginProfile?.id == profile.id) native.value = NativeLoginUi(error = message)
+            if (ownsChallenge()) {
+                val message = nativeLoginError(profile, failure, "Güvenlik görseli açılamadı")
+                native.value = NativeLoginUi(error = message, target = target)
+            }
         }
     }
 
-    fun signInNative(username: String, password: String, answer: String, remember: Boolean) =
-        perform("Giriş tamamlanamadı.") {
-            val pending = nativeAttempt ?: return@perform
-            val profile = state.value.loginProfile ?: return@perform
-            if (pending.profile.id != profile.id) return@perform
-            val account = StudyAccount.Real(profile.id, UUID.randomUUID().toString())
+    private fun reportNativeLogin(code: SyncErrorCode, slot: AccountSlot) =
+        reportSyncDiagnostic(SyncDiagnostic(code, "-", null, null, null, slot))
+
+    fun signInNative(
+        username: String, password: String, answer: String, remember: Boolean,
+        slot: AccountSlot = state.value.preferences.activeSlot, profileId: String? = null,
+    ) = perform("Giriş tamamlanamadı.") {
+            val profile = currentLoginProfile(slot)?.takeIf { profileId == null || it.id == profileId }
+                ?: return@perform
+            val target = NativeLoginTarget(slot, profile.id)
+            val login = native.value.takeIf { it.target == target }
+            val pending = nativeAttempt?.takeIf { login != null }
+            val reason = nativeLoginBlockReason(false, login?.loading == true, pending != null, username, password, answer)
+            if (reason != null || pending == null) {
+                native.value = NativeLoginUi(login?.image, reason, login?.loading == true, target)
+                return@perform
+            }
+            val account = StudyAccount.Real(profile.id, slot.accountId(UUID.randomUUID().toString()))
             var activated = false
-            clearNativeLogin()
+            nativeAttempt = null
+            native.value = NativeLoginUi(target = target)
             try {
                 try {
+                    reportNativeLogin(SyncErrorCode.DIRECT_LOGIN_TRIGGERED, slot)
                     directLogin.signIn(pending, account.localId, username, password, answer)
                     verifyAcademicAccess(profile, account)
                 } catch (_: InvalidCredentialsException) {
-                    native.value = NativeLoginUi(error = "Kullanıcı adı veya parola hatalı.")
+                    native.value = NativeLoginUi(error = "Kullanıcı adı veya parola hatalı. Güvenlik görselini yenileyin.", target = target)
                     return@perform
                 } catch (_: InvalidChallengeException) {
-                    prepareNativeChallenge(profile, "Güvenlik kodu hatalı. Yeni görseldeki kodu girin.")
+                    val notice = "Güvenlik kodu hatalı. Yeni görseldeki kodu girin."
+                    prepareNativeChallenge(profile, target, beginNativeChallenge(target, notice), notice)
                     return@perform
                 } catch (failure: IOException) {
-                    native.value = NativeLoginUi(error = nativeLoginError(profile, failure, "OBS girişi doğrulanamadı"))
+                    native.value = NativeLoginUi(error = nativeLoginError(profile, failure, "OBS girişi doğrulanamadı"), target = target)
                     return@perform
                 }
                 val previous = activateAccount(profile, account)
@@ -226,7 +322,7 @@ class ObesViewModel @Inject constructor(
                 messages.emit(ObesEvent.ShowHome)
                 try {
                     if (remember) credentialStore.rememberIfAllowed(account, username, password, optedIn = true)
-                    else previous?.let { credentialStore.clearFor(it) }
+                    previous?.let { credentialStore.clearFor(it) }
                 } catch (_: IOException) {
                     messages.emit(ObesEvent.Message("Şifreli giriş bilgileri güncellenemedi. Ayarlardan kontrol edebilirsiniz."))
                 }
@@ -239,21 +335,26 @@ class ObesViewModel @Inject constructor(
     fun enterDemo() = perform("Demo verisi açılamadı.") {
         val profile = state.value.loginProfile ?: return@perform
         val demo = repository.enableDemo(profile)
-        controls.value = AcademicControls()
         preferences.update { it.copy(demoProfile = demo.profileId) }
         messages.emit(ObesEvent.ShowHome)
     }
 
     fun exitDemo() = perform("Demo modu kapatılamadı.") {
         val real = state.value.preferences.real
-        controls.value = AcademicControls()
         preferences.update { it.copy(demoProfile = null) }
         messages.emit(if (real == null) ObesEvent.ShowLogin else ObesEvent.ShowHome)
     }
 
-    fun signIn(profile: UniversityProfile, url: String, userAgent: String, completed: (Boolean) -> Unit) =
+    fun signIn(
+        profile: UniversityProfile, url: String, userAgent: String,
+        slot: AccountSlot = state.value.preferences.activeSlot, completed: (Boolean) -> Unit,
+    ) =
         perform("Oturum aktarılamadı.") {
-            val account = StudyAccount.Real(profile.id, UUID.randomUUID().toString())
+            if (stored.value?.activeSlot != slot || state.value.loginProfile?.id != profile.id) {
+                completed(false)
+                return@perform
+            }
+            val account = StudyAccount.Real(profile.id, slot.accountId(UUID.randomUUID().toString()))
             var imported = false
             try {
                 try {
@@ -265,7 +366,7 @@ class ObesViewModel @Inject constructor(
                     }
                     verifyAcademicAccess(profile, account)
                 } catch (failure: IOException) {
-                    val diagnostic = diagnoseSync(profile, failure)
+                    val diagnostic = diagnoseSync(profile, failure).copy(slot = stored.value?.activeSlot ?: AccountSlot.PRIMARY)
                     reportSyncDiagnostic(diagnostic)
                     messages.emit(ObesEvent.Message("OBS oturumu doğrulanamadı (Kod: ${diagnostic.code.value})"))
                     return@perform
@@ -289,15 +390,12 @@ class ObesViewModel @Inject constructor(
     }
 
     private suspend fun activateAccount(profile: UniversityProfile, account: StudyAccount.Real): StudyAccount.Real? {
-        val previous = state.value.preferences.real
+        val previous = stored.value?.account(account.slot)
         repository.markSignedIn(account)
         preferences.update {
-            it.copy(
-                selectedProfile = profile.id, accountProfile = profile.id, accountId = account.localId,
-                demoProfile = null, expiryNoticeAccountId = null,
-            )
+            it.withAccount(account.slot, account).selectProfile(profile.id).copy(demoProfile = null)
         }
-        controls.value = AcademicControls()
+        if (previous != null) controls.update { it - previous }
         return previous
     }
 
@@ -368,7 +466,7 @@ class ObesViewModel @Inject constructor(
     private suspend fun loadQuickChallenge(profile: UniversityProfile, notice: String? = null) {
         quick.value = QuickReAuthUi(QuickReAuthPhase.LOADING, error = notice)
         try {
-            val challenge = renewal.prepare(profile)
+            val challenge = renewal.prepare(profile, quickAccount?.slot ?: return)
             quickAttempt = challenge
             quick.value = QuickReAuthUi(QuickReAuthPhase.READY, challenge.image, notice)
         } catch (failure: InteractiveLoginRequiredException) {
@@ -417,7 +515,7 @@ class ObesViewModel @Inject constructor(
             try {
                 try {
                     preferences.update { current ->
-                        if (current.real == account) current.copy(expiryNoticeAccountId = null) else current
+                        if (current.account(account.slot) == account) current.withExpiryNotice(account.slot, null) else current
                     }
                 } catch (_: IOException) {
                     // The academic sync can still resume if updating the notification marker failed.
@@ -446,7 +544,7 @@ class ObesViewModel @Inject constructor(
 
     private suspend fun showRecoveryLogin(profile: UniversityProfile, notice: String? = null) {
         val preferenceError = try {
-            if (stored.value?.selectedProfile != profile.id) preferences.update { it.copy(selectedProfile = profile.id) }
+            if (stored.value?.loginProfile != profile.id) preferences.update { it.selectProfile(profile.id) }
             null
         } catch (failure: IOException) {
             recoveryError(profile, failure, "Üniversite seçimi kaydedilemedi")
@@ -456,7 +554,7 @@ class ObesViewModel @Inject constructor(
     }
 
     private fun recoveryError(profile: UniversityProfile, failure: IOException, message: String): String {
-        val diagnostic = diagnoseSync(profile, failure)
+        val diagnostic = diagnoseSync(profile, failure).copy(slot = stored.value?.activeSlot ?: AccountSlot.PRIMARY)
         reportSyncDiagnostic(diagnostic)
         return "$message (Kod: ${diagnostic.code.value})."
     }
@@ -476,17 +574,18 @@ class ObesViewModel @Inject constructor(
     }
 
     fun signOut() = perform("Oturum kapatılamadı.") {
-        val real = state.value.preferences.real ?: return@perform
+        val real = stored.value?.active as? StudyAccount.Real ?: return@perform
         val profile = state.value.profiles.find { it.id == real.profileId } ?: return@perform
-        credentialStore.clear()
+        credentialStore.clearFor(real)
         cookies.open(profile, real.localId).clearSession()
-        preferences.update { it.copy(accountProfile = null, accountId = null, demoProfile = null) }
-        controls.value = AcademicControls()
+        preferences.update { it.withAccount(real.slot, null).copy(demoProfile = null) }
+        controls.update { it - real }
         messages.emit(ObesEvent.ShowLogin)
     }
 
     fun clearSavedCredentials() = perform("Kayıtlı giriş bilgileri silinemedi.") {
-        credentialStore.clear()
+        val account = stored.value?.active as? StudyAccount.Real ?: return@perform
+        credentialStore.clearFor(account)
         messages.emit(ObesEvent.Message("Kayıtlı giriş bilgileri silindi."))
     }
 

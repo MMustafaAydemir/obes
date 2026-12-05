@@ -1,5 +1,6 @@
 package com.obes.app.ui
 
+import com.obes.app.domain.academic.AccountSlot
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
@@ -26,23 +27,39 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalFocusManager
+
+internal fun nativeLoginBlockReason(
+    busy: Boolean, loading: Boolean, captchaReady: Boolean,
+    username: String, password: String, answer: String,
+): String? = when {
+    busy -> "Giriş işlemi sürüyor."
+    loading -> "Güvenlik görseli yükleniyor."
+    !captchaReady -> "Giriş yapmak için güvenlik görselini getir veya yenile."
+    username.isBlank() || password.isEmpty() || answer.isBlank() -> "Kullanıcı adı, parola ve güvenlik kodunu gir."
+    else -> null
+}
 
 @Composable
 fun LoginScreen(state: ObesUiState, viewModel: ObesViewModel, notices: SnackbarHostState) {
     val profile = state.loginProfile
-    val native by viewModel.nativeLogin.collectAsStateWithLifecycle()
+    val slot = state.preferences.activeSlot
+    val currentNative by viewModel.nativeLogin.collectAsStateWithLifecycle()
+    val native = currentNative.takeIf { it.target == profile?.let { NativeLoginTarget(slot, it.id) } } ?: NativeLoginUi()
     val bitmap = remember(native.image) { native.image?.decodeChallenge() }
+    val focus = LocalFocusManager.current
 
     // The fields live only in the composition, so the system never bundles them as saved state.
-    var username by remember(profile?.id) { mutableStateOf("") }
-    var password by remember(profile?.id) { mutableStateOf("") }
-    var revealPassword by remember(profile?.id) { mutableStateOf(false) }
-    var answer by remember(native.image) { mutableStateOf("") }
-    var rememberCredentials by remember(profile?.id) { mutableStateOf(false) }
+    var username by remember(slot, profile?.id) { mutableStateOf("") }
+    var password by remember(slot, profile?.id) { mutableStateOf("") }
+    var revealPassword by remember(slot, profile?.id) { mutableStateOf(false) }
+    var answer by remember(slot, native.image) { mutableStateOf("") }
+    var rememberCredentials by remember(slot, profile?.id) { mutableStateOf(false) }
 
-    DisposableEffect(viewModel) { onDispose { viewModel.clearNativeLogin() } }
-    LaunchedEffect(profile?.id) {
-        if (profile?.nativeLogin != null) viewModel.loadNativeChallenge()
+    DisposableEffect(viewModel, slot, profile?.id) {
+        val owner = Any()
+        if (profile?.nativeLogin != null) viewModel.attachNativeLogin(owner, slot, profile.id)
+        onDispose { viewModel.detachNativeLogin(owner) }
     }
 
     Scaffold(snackbarHost = { SnackbarHost(notices) }, containerColor = MaterialTheme.colorScheme.background) { padding ->
@@ -51,6 +68,10 @@ fun LoginScreen(state: ObesUiState, viewModel: ObesViewModel, notices: SnackbarH
                 .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (state.preferences.activeSlot == AccountSlot.SECONDARY) {
+                Text("İkincil Bölüm", style = MaterialTheme.typography.titleLarge)
+                TextButton(onClick = viewModel::toggleWorkspace, enabled = !state.busy) { Text("Birincil Bölüme Dön") }
+            }
             Surface(
                 shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -99,7 +120,7 @@ fun LoginScreen(state: ObesUiState, viewModel: ObesViewModel, notices: SnackbarH
                 if (native.loading) {
                     LinearProgressIndicator(Modifier.fillMaxWidth().named("Güvenlik görseli yükleniyor"))
                 }
-                TextButton(onClick = { viewModel.loadNativeChallenge() }, enabled = !state.busy && !native.loading) {
+                TextButton(onClick = { viewModel.loadNativeChallenge(slot, profile.id) }, enabled = !state.busy && !native.loading) {
                     Text(if (bitmap == null) "Güvenlik görselini getir" else "Güvenlik görselini yenile")
                 }
                 val imageError = "Güvenlik görseli okunamadı (Kod: INTERACTIVE_CAPTCHA_UNAVAILABLE)."
@@ -117,24 +138,35 @@ fun LoginScreen(state: ObesUiState, viewModel: ObesViewModel, notices: SnackbarH
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
+                val blocked = nativeLoginBlockReason(state.busy, native.loading, bitmap != null, username, password, answer)
                 Button(
-                    onClick = { viewModel.signInNative(username, password, answer, rememberCredentials) },
-                    enabled = !state.busy && bitmap != null && username.isNotBlank() && password.isNotEmpty() && answer.isNotBlank(),
+                    onClick = {
+                        focus.clearFocus()
+                        viewModel.signInNative(username, password, answer, rememberCredentials, slot, profile.id)
+                    },
+                    enabled = blocked == null,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
                 ) { Text("Giriş Yap") }
+                if (!state.busy && !native.loading && native.error == null && imageError == null) {
+                    blocked?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
             }
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().named("İşlem sürüyor"))
             OutlinedButton(
                 onClick = {
                     username = ""
                     password = ""
-                    viewModel.openBrowser()
+                    viewModel.openBrowser(slot)
                 },
                 enabled = profile != null && !state.busy,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             ) { Text("Tarayıcı / e-Devlet ile Giriş (WebView)") }
             OutlinedButton(onClick = { viewModel.enterDemo() }, enabled = profile != null && !state.busy,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Demo Modu ile İncele") }
+            if (state.preferences.activeSlot == AccountSlot.PRIMARY &&
+                state.preferences.active == null) {
+                TextButton(onClick = viewModel::toggleWorkspace, enabled = !state.busy) { Text("İkincil Bölüm") }
+            }
             if (state.preferences.active != null) {
                 TextButton(onClick = viewModel::returnToCache, enabled = !state.busy) { Text("Kayıtlı verilere dön") }
             }

@@ -20,9 +20,12 @@ fun GradesScreen(state: ObesUiState, viewModel: ObesViewModel) {
     val controls = state.controls
     val courses = data.courses.filter { it.id.term == state.term }
     val policy = state.profile?.grading ?: GradingPolicy()
-    val gpa = remember(data.courses, policy, controls.predictions, controls.basis) {
-        GpaCalculator(policy).simulate(data.courses, controls.predictions, controls.basis)
+    val simulation = remember(data.courses, data.termLabels, policy, controls.simulator, controls.predictions, controls.basis) {
+        if (controls.simulator && controls.predictions.predictions.isNotEmpty()) {
+            GpaCalculator(policy).simulate(data.courses, controls.predictions, controls.basis, data.termLabels)
+        } else null
     }
+    val averages = state.averages
     var editor by remember { mutableStateOf<CourseId?>(null) }
     ScreenList {
         item {
@@ -51,22 +54,28 @@ fun GradesScreen(state: ObesUiState, viewModel: ObesViewModel) {
         }
         item {
             Panel {
-                if (controls.simulator) {
-                    Text("Tahminler yalnızca bu simülasyon için kullanılır. Kayıtlı notlar korunur.",
-                        style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Metric("Dönem Ortalaması", averages.terms[state.term].formatted(), Modifier.weight(1f))
+                    Metric("Yıl Ortalaması", averages.years[state.termYear].formatted(), Modifier.weight(1f), state.termYear)
                 }
-                AverageLine("AGNO", gpa.actual.overall.value, gpa.projected.overall.value, controls.simulator)
-                AverageLine("DNO", gpa.actual.terms[state.term]?.value,
-                    gpa.projected.terms[state.term]?.value, controls.simulator)
+                Metric("Genel Ortalama (AGNO)", averages.overall.formatted())
                 if (controls.simulator) {
+                    val projected = if (simulation != null && simulation.predictions.isNotEmpty()) {
+                        simulation.projected.overall.value
+                    } else averages.overall
+                    val delta = projected?.let { value -> averages.overall?.let { value - it } }
+                    val difference = delta?.let { (if (it >= 0) "+" else "") + it.formatted() } ?: "—"
+                    HorizontalDivider()
+                    Metric("Simüle AGNO", projected.formatted(), Modifier.named("Simüle AGNO ${projected.formatted()}"))
+                    Text("Fark $difference", style = MaterialTheme.typography.labelLarge)
                     TextButton(onClick = viewModel::resetPredictions) { Text("Sıfırla") }
                 }
             }
         }
         if (courses.isEmpty()) item { Panel { Text("Bu dönem için not kaydı yok.") } }
-        items(courses, key = { "${it.id.term}|${it.id.code}|${it.id.section}" }) { course ->
+        items(courses, key = { "${it.id.term}|${it.id.code}|${it.id.section}|${it.id.nameKey}" }) { course ->
             Panel {
-                Text(course.id.code, style = MaterialTheme.typography.labelMedium,
+                if (course.id.code.isNotBlank()) Text(course.id.code, style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary)
                 Text(course.name, style = MaterialTheme.typography.titleMedium)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -76,16 +85,17 @@ fun GradesScreen(state: ObesUiState, viewModel: ObesViewModel) {
                     GradeValue("Harf", course.grade?.letter ?: "—", Modifier.weight(1f))
                 }
                 if (controls.simulator) {
-                    val prediction = gpa.predictions[course.id]
+                    val prediction = simulation?.predictions?.get(course.id)
+                    val courseLabel = course.id.code.ifBlank { course.name }
                     prediction?.let {
                         Text("Tahmin  ${it.letter}" + (it.rawAverage?.let { avg -> " · ${avg.formatted(1)}" } ?: ""),
                             style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                     }
                     ChoiceMenu(
-                        "${course.id.code} harf notu seç", "Harf notu seç",
+                        "${courseLabel} harf notu seç", "Harf notu seç",
                         listOf(null to "Tahmini kaldır") + policy.coefficients.keys.map { it to it },
                     ) { letter -> viewModel.predict(course.id, letter?.let { GradePrediction.Letter(it) }) }
-                    TextButton(onClick = { editor = course.id }, modifier = Modifier.named("${course.id.code} sınav puanları")) {
+                    TextButton(onClick = { editor = course.id }, modifier = Modifier.named("${courseLabel} sınav puanları")) {
                         Text("Sınav puanları ve ağırlıklar")
                     }
                 }
@@ -107,23 +117,6 @@ private fun GradeValue(label: String, value: String, modifier: Modifier) {
     Column(modifier) {
         Text(label, style = MaterialTheme.typography.labelMedium)
         Text(value, style = MaterialTheme.typography.titleMedium)
-    }
-}
-
-@Composable
-private fun AverageLine(label: String, actual: Double?, projected: Double?, showProjection: Boolean) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Metric(if (showProjection) "Mevcut $label" else label, actual.formatted(), Modifier.weight(1f))
-        if (showProjection) {
-            val delta = if (actual != null && projected != null) projected - actual else null
-            Column(Modifier.weight(1f)) {
-                Metric("Simüle $label", projected.formatted(), Modifier.named("Simüle $label ${projected.formatted()}"))
-                delta?.let {
-                    Text((if (it >= 0) "+" else "") + it.formatted(), style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        }
     }
 }
 

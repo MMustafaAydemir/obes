@@ -2,6 +2,7 @@ package com.obes.app.data.remote
 
 import com.obes.app.data.proliz.ProlizFormatException
 import com.obes.app.domain.academic.SyncErrorCode
+import com.obes.app.domain.academic.AccountSlot
 import com.obes.app.domain.profile.UniversityProfile
 import java.io.IOException
 import java.net.ConnectException
@@ -12,7 +13,11 @@ import javax.net.ssl.SSLException
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
-internal data class ObsRequestTrace(val request: HttpUrl, val redirect: HttpUrl? = null, val status: Int? = null) {
+internal data class ObsRequestTrace(
+    val request: HttpUrl,
+    val redirect: HttpUrl? = null,
+    val status: Int? = null,
+) {
     override fun toString(): String = "ObsRequestTrace(redacted)"
 }
 
@@ -28,9 +33,10 @@ internal data class SyncDiagnostic(
     val httpStatus: Int?,
     val requestPath: String?,
     val redirectPath: String?,
+    val slot: AccountSlot? = null,
 ) {
-    fun line(): String = "code=${code.value} exception=$exceptionType http=${httpStatus ?: "-"} " +
-        "path=${requestPath ?: "-"} redirectPath=${redirectPath ?: "-"}"
+    fun line(): String = slot?.let { "code=${code.value} slot=${it.name}" } ?: ("code=${code.value} exception=$exceptionType http=${httpStatus ?: "-"} " +
+        "path=${requestPath ?: "-"} redirectPath=${redirectPath ?: "-"}")
 }
 
 internal fun diagnoseSync(profile: UniversityProfile, failure: IOException): SyncDiagnostic {
@@ -53,11 +59,11 @@ internal fun diagnoseSync(profile: UniversityProfile, failure: IOException): Syn
         profile.diagnosticPaths.forEach { add(profile.resolvePath(it)) }
     }.mapTo(hashSetOf()) { it.toHttpUrl().encodedPath.lowercase() }
     val origin = profile.baseUrl.toHttpUrl()
-
     fun path(url: HttpUrl?): String? {
         if (url == null) return null
-        val allowed = origin.hasSameOrigin(url) && url.encodedPath.lowercase() in allowedPaths
-        return if (allowed) url.encodedPath else "/[redacted]"
+        return if (origin.hasSameOrigin(url) && url.encodedPath.lowercase() in allowedPaths) {
+            url.encodedPath
+        } else "/[redacted]"
     }
 
     return SyncDiagnostic(code, transport.javaClass.simpleName, trace?.status, path(trace?.request), path(trace?.redirect))

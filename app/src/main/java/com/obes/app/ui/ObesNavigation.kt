@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.obes.app.domain.academic.AccountSlot
 import com.obes.app.domain.academic.SessionStatus
 import com.obes.app.domain.academic.StudyAccount
 import com.obes.app.ui.theme.ObesTheme
@@ -25,10 +26,18 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 @Composable
-fun ObesNavigation(gradeDestinations: Flow<Unit>, viewModel: ObesViewModel = hiltViewModel()) {
+fun ObesNavigation(gradeDestinations: Flow<AccountSlot>, viewModel: ObesViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val navigator = rememberNavController()
     val notices = remember { SnackbarHostState() }
+    fun showTopLevel(route: String) {
+        if (navigator.currentDestination?.route != route) {
+            navigator.navigate(route) {
+                popUpTo("obes_root")
+                launchSingleTop = true
+            }
+        }
+    }
     ObesTheme(state.preferences.theme, state.preferences.dynamicColor) {
         if (!state.ready) {
             Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
@@ -42,25 +51,32 @@ fun ObesNavigation(gradeDestinations: Flow<Unit>, viewModel: ObesViewModel = hil
                 when (event) {
                     ObesEvent.ShowBrowser -> navigator.navigate("browser") { launchSingleTop = true }
                     ObesEvent.ShowHome, ObesEvent.ShowLogin -> {
-                        navigator.navigate(if (event == ObesEvent.ShowHome) "home" else "login") {
-                            popUpTo("obes_root")
-                            launchSingleTop = true
-                        }
+                        showTopLevel(if (event == ObesEvent.ShowHome) "home" else "login")
                     }
                     is ObesEvent.Message -> launch { notices.showSnackbar(event.text) }
                 }
             }
         }
         LaunchedEffect(gradeDestinations, navigator) {
-            gradeDestinations.collect { viewModel.openNotificationGrades() }
+            gradeDestinations.collect(viewModel::openNotificationGrades)
         }
         NavHost(navigator, startDestination = start, route = "obes_root") {
-            composable("login") { LoginScreen(state, viewModel, notices) }
-            composable("home") { AcademicHome(state, viewModel, notices) }
+            composable("login") { key(state.preferences.activeSlot) { LoginScreen(state, viewModel, notices) } }
+            composable("home") {
+                if (state.preferences.active != null) key(state.preferences.active) { AcademicHome(state, viewModel, notices) }
+                else {
+                    LaunchedEffect(navigator) { showTopLevel("login") }
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.named("OBES yükleniyor"))
+                    }
+                }
+            }
             composable("browser") {
-                state.loginProfile?.let { profile ->
+                val slot = remember { state.preferences.activeSlot }
+                val browserProfile = remember { state.loginProfile }
+                browserProfile?.let { profile ->
                     ObsBrowserScreen(profile, state.busy, notices, { navigator.popBackStack() }) { url, userAgent, completed ->
-                        viewModel.signIn(profile, url, userAgent, completed)
+                        viewModel.signIn(profile, url, userAgent, slot, completed)
                     }
                 }
             }
@@ -72,6 +88,7 @@ fun ObesNavigation(gradeDestinations: Flow<Unit>, viewModel: ObesViewModel = hil
 @Composable
 private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: SnackbarHostState) {
     val demo = state.preferences.active is StudyAccount.Demo
+    val secondary = state.preferences.activeSlot == AccountSlot.SECONDARY && !demo
     val recovery by viewModel.quickReAuth.collectAsStateWithLifecycle()
     val academicTab = state.controls.tab != ObesTab.SETTINGS
     Scaffold(
@@ -82,7 +99,7 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
                     Column {
                         Text("OBES", style = MaterialTheme.typography.titleLarge)
                         state.profile?.let {
-                            Text(it.name, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            Text(if (secondary) "İkincil Bölüm" else it.name, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
                     }
                 },
@@ -91,6 +108,10 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
                         IconButton(onClick = viewModel::refresh, enabled = !state.busy) {
                             Icon(Icons.Filled.Refresh, contentDescription = "Yenile")
                         }
+                    }
+                    if (secondary) {
+                        TextButton(onClick = viewModel::toggleWorkspace, enabled = !state.busy,
+                            modifier = Modifier.named("Birincil Bölüme Dön")) { Text("Birincil Bölüme Dön") }
                     }
                     if (demo) {
                         Surface(
@@ -114,10 +135,16 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
                         selected = state.controls.tab == tab, onClick = { viewModel.selectTab(tab) },
                         modifier = Modifier.named("${tab.label} sekmesi"),
                         icon = { Icon(tab.icon, contentDescription = null) },
-                        label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        label = { Text(if (tab == ObesTab.ATTENDANCE) "Devam-\nsızlık" else tab.label, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelSmall) },
                     )
                 }
+                NavigationBarItem(
+                    selected = secondary, onClick = viewModel::toggleWorkspace, enabled = !state.busy && !demo,
+                    modifier = Modifier.named("İkincil Bölüm sekmesi"),
+                    icon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                    label = { Text("İkincil\nBölüm", maxLines = 2, style = MaterialTheme.typography.labelSmall) },
+                )
             }
         },
         snackbarHost = { SnackbarHost(notices) },

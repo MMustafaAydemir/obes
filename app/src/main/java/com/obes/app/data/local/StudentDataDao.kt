@@ -19,6 +19,21 @@ interface StudentDataDao {
     @Query("SELECT * FROM student_accounts WHERE id = :accountId")
     suspend fun readAccount(accountId: String): StudentAccountEntity?
 
+    @Query(
+        """
+        SELECT e.termKey, e.courseCode, e.courseName, e.section, e.localCredits, e.ectsCredits,
+               g.letterGrade, t.label AS termLabel
+        FROM enrollments e
+        JOIN grades g ON g.enrollmentId = e.id
+        LEFT JOIN academic_terms t ON t.accountId = e.accountId AND t.termKey = e.termKey
+        WHERE e.accountId = :accountId AND g.letterGrade IS NOT NULL
+        """,
+    )
+    suspend fun readAverageInputs(accountId: String): List<AverageInput>
+
+    @Query("UPDATE student_accounts SET gradeFingerprint = :fingerprint, localAveragesJson = :json WHERE id = :accountId")
+    suspend fun writeLocalAverages(accountId: String, fingerprint: String, json: String)
+
     @Query("DELETE FROM enrollments WHERE accountId = :accountId")
     suspend fun deleteEnrollments(accountId: String)
 
@@ -74,3 +89,14 @@ interface StudentDataDao {
     @Upsert suspend fun upsertSchedule(slots: List<ScheduleSlotEntity>)
     @Upsert suspend fun upsertAttendance(attendance: List<AttendanceEntity>)
 }
+
+data class AverageInput(
+    val termKey: String,
+    val courseCode: String,
+    val courseName: String,
+    val section: String?,
+    val localCredits: Double?,
+    val ectsCredits: Double?,
+    val letterGrade: String,
+    val termLabel: String?,
+)

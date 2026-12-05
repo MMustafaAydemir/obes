@@ -116,7 +116,7 @@ fun ObsBrowserScreen(
                                 )
                                 val script = checks.joinToString(" && ").ifEmpty { "true" }
                                 view.evaluateJavascript(script) { verified ->
-                                    if (!transferred && verified == "true" && view.url == url) {
+                                    if (attached && !transferred && verified == "true" && view.url == url) {
                                         transferred = true
                                         val agent = view.settings.userAgentString
                                         handler(url, agent) { success ->

@@ -2,18 +2,27 @@ package com.obes.app.data.academic
 
 import androidx.room.withTransaction
 import com.obes.app.data.local.*
+import com.obes.app.data.remote.SyncDiagnostic
+import com.obes.app.data.remote.reportSyncDiagnostic
 import com.obes.app.domain.academic.*
+import com.obes.app.domain.profile.UniversityProfiles
 import java.time.DayOfWeek
 import java.time.LocalTime
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.serialization.json.Json
 
-internal class RoomAcademicCache @Inject constructor(private val database: ObesDatabase) : AcademicCache {
+internal class RoomAcademicCache @Inject constructor(
+    private val database: ObesDatabase,
+    private val profiles: UniversityProfiles,
+) : AcademicCache {
     private val dao = database.studentDataDao()
 
     override fun observe(account: StudyAccount): Flow<CachedAcademics> =
         dao.observeSnapshot(account.key).map { it?.validated(account)?.toDomain() ?: CachedAcademics() }
+            .onStart { initializeAverages(account) }
 
     override suspend fun status(account: StudyAccount): SyncStatus =
         dao.readAccount(account.key)?.validated(account)?.toStatus() ?: SyncStatus()
@@ -27,7 +36,11 @@ internal class RoomAcademicCache @Inject constructor(private val database: ObesD
             val previous = dao.readAccount(account.key)?.validated(account) ?: return@withTransaction
             dao.deleteEnrollments(account.key)
             dao.deleteTerms(account.key)
-            dao.upsertAccount(previous.copy(lastSyncedAtEpochMillis = null, scheduleTerm = null, cumulativeGpa = null))
+            dao.upsertAccount(previous.copy(
+                lastSyncedAtEpochMillis = null, scheduleTerm = null, cumulativeGpa = null,
+                officialAgno = null, officialDno = null, officialTotalCredits = null, officialSummaryUpdatedAt = null,
+                gradeFingerprint = null, localAveragesJson = null,
+            ))
         }
     }
 
@@ -39,8 +52,10 @@ internal class RoomAcademicCache @Inject constructor(private val database: ObesD
             remaining
         }
 
-    override suspend fun commit(account: StudyAccount, snapshot: AcademicSnapshot, now: Long): List<GradeChange> =
-        database.withTransaction {
+    override suspend fun commit(
+        account: StudyAccount, snapshot: AcademicSnapshot, now: Long, policy: GradingPolicy,
+    ): List<GradeChange> {
+        val (changes, diagnostic) = database.withTransaction {
             val previous = dao.readSnapshot(account.key)?.validated(account)
             val oldAccount = previous?.account ?: readOrCreate(account)
             val updated = oldAccount.copy(
@@ -59,7 +74,8 @@ internal class RoomAcademicCache @Inject constructor(private val database: ObesD
                 val old = (oldCourses[course.id] ?: oldCourses[unsectioned]?.takeIf {
                     incomingSections[unsectioned]?.singleOrNull() == course.id
                 })?.enrollment
-                val courseKey = tuple(course.id.code, course.id.section)
+                val courseKey = if (course.id.nameKey.isEmpty()) tuple(course.id.code, course.id.section)
+                    else tuple(course.id.code, course.id.section, course.id.nameKey)
                 val id = old?.id ?: tuple(account.key, course.id.term, courseKey)
                 enrollmentIds[course.id] = id
                 EnrollmentEntity(
@@ -68,7 +84,7 @@ internal class RoomAcademicCache @Inject constructor(private val database: ObesD
                 )
             }
             dao.upsertEnrollments(enrollments)
-            val priorGrades = previous?.toDomain()?.data?.courses.orEmpty().map { course ->
+            val priorGrades = previous?.courses().orEmpty().map { course ->
                 val migrated = incomingSections[course.id]?.singleOrNull()
                 if (course.id.section.isEmpty() && migrated != null) course.copy(id = migrated) else course
             }.associateBy(Course::id)
@@ -101,8 +117,41 @@ internal class RoomAcademicCache @Inject constructor(private val database: ObesD
                     )
                 })
             }
-            changes
+            changes to refreshAverages(updated, policy)
         }
+        reportSyncDiagnostic(SyncDiagnostic(diagnostic, "-", null, null, null, (account as? StudyAccount.Real)?.slot))
+        return changes
+    }
+
+    private suspend fun initializeAverages(account: StudyAccount) {
+        val stored = dao.readAccount(account.key)?.validated(account) ?: return
+        if (stored.gradeFingerprint != null && stored.localAveragesJson != null) return
+        val policy = profiles.load().firstOrNull { it.id == account.profileId }?.grading ?: return
+        database.withTransaction {
+            val current = dao.readAccount(account.key)?.validated(account) ?: return@withTransaction
+            if (current.gradeFingerprint == null || current.localAveragesJson == null) refreshAverages(current, policy)
+        }
+    }
+
+    private suspend fun refreshAverages(account: StudentAccountEntity, policy: GradingPolicy): SyncErrorCode {
+        val rows = dao.readAverageInputs(account.id)
+        val courses = rows.map {
+            Course(CourseId.from(it.termKey, it.courseCode, it.section.orEmpty(), it.courseName), it.courseName,
+                it.localCredits, it.ectsCredits, PublishedGrade(letter = it.letterGrade))
+        }
+        val labels = rows.associate { it.termKey to it.termLabel.orEmpty() }
+        val grades = GpaCalculator(policy).finalized(courses, labels)
+        val fingerprint = grades.fingerprint()
+        if (fingerprint == account.gradeFingerprint && account.localAveragesJson != null) {
+            return SyncErrorCode.GPA_RECALC_SKIPPED_NO_LETTER_CHANGE
+        }
+        val averages = if (grades.isEmpty) LocalAverages() else LocalAverages(
+            grades.calculate(CreditBasis.LOCAL).values(), grades.calculate(CreditBasis.ECTS).values(),
+        )
+        dao.writeLocalAverages(account.id, fingerprint, Json.encodeToString(averages))
+        return if (grades.isEmpty && account.gradeFingerprint == null) SyncErrorCode.GPA_RECALC_SKIPPED_NO_LETTER_CHANGE
+            else SyncErrorCode.GPA_RECALCULATED_ON_LETTER_DIFF
+    }
 
     private suspend fun readOrCreate(account: StudyAccount): StudentAccountEntity =
         dao.readAccount(account.key)?.validated(account)
@@ -128,14 +177,20 @@ private fun AccountSnapshot.validated(scope: StudyAccount): AccountSnapshot {
 private fun StudentAccountEntity.toStatus(): SyncStatus =
     SyncStatus(lastSyncedAtEpochMillis, SessionStatus.valueOf(sessionStatus), manualRetryAt)
 
+private fun AccountSnapshot.courses(): List<Course> = enrollments.map { row ->
+    val entity = row.enrollment
+    Course(
+        entity.courseId(), entity.courseName, entity.localCredits, entity.ectsCredits,
+        row.grade?.let { PublishedGrade(it.midterm, it.finalExam, it.makeup, it.letterGrade, it.average) },
+        row.grade?.updatedAtEpochMillis,
+    )
+}
+
 private fun AccountSnapshot.toDomain(): CachedAcademics {
-    val courses = enrollments.map { row ->
-        val entity = row.enrollment
-        Course(
-            entity.courseId(), entity.courseName, entity.localCredits, entity.ectsCredits,
-            row.grade?.let { PublishedGrade(it.midterm, it.finalExam, it.makeup, it.letterGrade, it.average) },
-            row.grade?.updatedAtEpochMillis,
-        )
+    val labels = terms.associate { it.termKey to it.label }.toMutableMap()
+    for (row in enrollments) {
+        val term = row.enrollment.termKey
+        labels.getOrPut(term) { AcademicPeriod.parse(term, "").fallbackLabel }
     }
     val scheduleTerm = account.scheduleTerm ?: enrollments.asSequence()
         .filter { it.slots.isNotEmpty() }.map { it.enrollment.termKey }.maxOrNull()
@@ -158,14 +213,15 @@ private fun AccountSnapshot.toDomain(): CachedAcademics {
     }
     return CachedAcademics(
         AcademicSnapshot(
-            courses, schedule, attendance, terms.associate { it.termKey to it.label },
+            courses(), schedule, attendance, labels,
             scheduleTerm, attendance.map { it.course.term }.toSet(),
         ),
         account.toStatus(),
+        account.localAveragesJson?.let { Json.decodeFromString<LocalAverages>(it) } ?: LocalAverages(),
     )
 }
 
-private fun EnrollmentEntity.courseId() = CourseId(termKey, courseCode, section.orEmpty())
+private fun EnrollmentEntity.courseId() = CourseId.from(termKey, courseCode, section.orEmpty(), courseName)
 private fun tuple(vararg parts: String) = parts.joinToString("") { "${it.length}:$it" }
 private fun LocalTime.toMinute() = hour * 60 + minute
 private fun time(minutes: Int) = LocalTime.of(minutes / 60, minutes % 60)

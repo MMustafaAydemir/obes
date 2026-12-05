@@ -33,7 +33,8 @@
     "path": "/oibs/std/login.aspx",
     "selectors": {
       "expirySignature": "#tblLogin #txtParamT02[type=password]",
-      "expirySubmit": "#btnLogin"
+      "expirySubmit": "#btnLogin",
+      "expiryError": ":is(#lblSonuclar, [role=alert], .alert-danger):matches((?iu)^\\s*(?:oturum(?:unuz)?(?:un)?\\s+(?:süresi\\s+dol(?:du|muştur)|sona\\s+erdi)|oturum\\s+zaman\\s+aşımı)[.!]?\\s*$)"
     }
   },
   "pages": {
@@ -58,9 +59,12 @@
         "code": "td:eq(1)",
         "course": "td:eq(2)",
         "result": "td:eq(3)",
+        "pendingResult": "td:eq(3):matchesOwn((?iu)^\\s*(?:Sonuçlandırılmadı|Kesinleşmedi)\\s*$)",
         "exams": "td:eq(4) > span",
         "average": "td:eq(5)",
         "letter": "td:eq(6)",
+        "creditsHeader": "th:matchesOwn((?iu)^\\s*(?:Yerel\\s+)?Kredi\\s*$)",
+        "ectsHeader": "th:matchesOwn((?iu)^\\s*AKTS\\s*$)",
         "status": "td:eq(7)"
       }
     },

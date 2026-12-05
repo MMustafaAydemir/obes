@@ -16,8 +16,8 @@ class AcademicCalculatorsTest {
             course("20251", "D", "MU", 20.0, 20.0),
             course("20251", "E", null, 20.0, 20.0),
         )
-        val local = calculator.simulate(courses).actual.terms.getValue("20251")
-        val ects = calculator.simulate(courses, basis = CreditBasis.ECTS).actual.overall
+        val local = calculator.finalized(courses, emptyMap()).calculate(CreditBasis.LOCAL).terms.getValue("20251")
+        val ects = calculator.finalized(courses, emptyMap()).calculate(CreditBasis.ECTS).overall
         assertEquals(2.0, local.value)
         assertEquals(6.0, local.credits)
         assertEquals(24.0 / 11, ects.value)
@@ -30,12 +30,12 @@ class AcademicCalculatorsTest {
         val next = course("20252", "A", "BB")
         val missing = course("20261", "A", null)
         val exempt = course("20262", "A", "MU")
-        assertEquals(0.0, calculator.simulate(listOf(first)).actual.overall.value)
-        val result = calculator.simulate(listOf(exempt, missing, first, next))
-        assertEquals(3.0, result.actual.overall.value)
-        assertEquals(0.0, result.actual.terms.getValue("20251").value)
-        assertNull(result.actual.terms.getValue("20261").value)
-        assertNull(result.actual.terms.getValue("20262").value)
+        assertEquals(0.0, calculator.finalized(listOf(first), emptyMap()).calculate(CreditBasis.LOCAL).overall.value)
+        val result = calculator.finalized(listOf(exempt, missing, first, next), emptyMap()).calculate(CreditBasis.LOCAL)
+        assertEquals(3.0, result.overall.value)
+        assertEquals(0.0, result.terms.getValue("20251").value)
+        assertNull(result.terms.getValue("20261").value)
+        assertNull(result.terms.getValue("20262").value)
     }
 
     @Test
@@ -50,7 +50,7 @@ class AcademicCalculatorsTest {
         )).withPrediction(other.id, GradePrediction.Letter("AA"))
         val result = calculator.simulate(input, state)
         assertEquals(PredictedGrade("BB", 84.0), result.predictions.getValue(repeated.id))
-        assertEquals(0.0, result.actual.overall.value)
+        assertEquals(0.0, calculator.finalized(input, emptyMap()).calculate(CreditBasis.LOCAL).overall.value)
         assertEquals(3.5, result.projected.overall.value)
         assertEquals(3.5, result.projected.terms.getValue("20252").value)
         assertNull(repeated.grade?.letter)

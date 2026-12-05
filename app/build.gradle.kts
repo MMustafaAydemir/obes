@@ -18,8 +18,8 @@ android {
         applicationId = "com.obes.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     compileOptions {
@@ -44,6 +44,7 @@ android {
     }
 
     sourceSets.getByName("test").resources.srcDir("src/main/assets")
+    sourceSets.getByName("test").resources.srcDir("schemas")
 }
 
 kotlin {
@@ -87,6 +88,7 @@ dependencies {
     testImplementation(libs.junit.jupiter)
     testRuntimeOnly(libs.junit.vintage)
     testRuntimeOnly(libs.junit.launcher)
+    testRuntimeOnly(libs.sqlite.jdbc)
     testImplementation(libs.mockk)
     testImplementation(libs.turbine)
     testImplementation(libs.robolectric)

@@ -16,6 +16,13 @@ data class StudentAccountEntity(
     @ColumnInfo(defaultValue = "'UNKNOWN'") val sessionStatus: String = "UNKNOWN",
     val manualRetryAt: Long? = null,
     val scheduleTerm: String? = null,
+    // Kept for version 4 compatibility. Local averages have their own columns.
+    val officialAgno: Double? = null,
+    val officialDno: Double? = null,
+    val officialTotalCredits: Double? = null,
+    val officialSummaryUpdatedAt: Long? = null,
+    val gradeFingerprint: String? = null,
+    val localAveragesJson: String? = null,
 )
 
 @Entity(
