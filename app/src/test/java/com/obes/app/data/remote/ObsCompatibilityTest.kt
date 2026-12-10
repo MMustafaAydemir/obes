@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.runTest
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
+import okhttp3.Protocol
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
@@ -24,6 +25,45 @@ class ObsCompatibilityTest {
     private val profile = samsunProfile()
     private val origin = profile.baseUrl.toHttpUrl()
     private val shell = profile.resolvePath(checkNotNull(profile.sessionRefererPath)).toHttpUrl()
+
+    @Test
+    fun `statistics derives HTTP one one and keeps each slot jar and WebView headers`() = runTest {
+        val grades = profile.pageUrl("grades")!!.toHttpUrl()
+        val inherited = obsHttpClient()
+        for (slot in listOf("primary", "secondary")) {
+            val jar = PersistentCookieJar(origin, MemoryCookies())
+            assertTrue(jar.importWebViewHeaders(listOf(grades to "ASP.NET_SessionId=$slot"),
+                "WebView-$slot", profile.requiredSessionCookies, grades))
+            val authenticated = inherited.newBuilder().cookieJar(jar)
+                .addInterceptor(ObsBrowserHeaders(profile, jar) { error("Stored UA expected") }).build()
+            val stats = examStatisticsTransport(authenticated)
+            assertSame(jar, stats.cookieJar)
+            assertEquals(slot, stats.cookieJar.loadForRequest(grades).single().value)
+            assertEquals(listOf(Protocol.HTTP_1_1), stats.protocols)
+            val requests = mutableListOf<Request>()
+            val intercepted = stats.newBuilder().addInterceptor { chain ->
+                requests += chain.request()
+                chain.request().response()
+            }.build()
+            val referer = grades.newBuilder().addQueryParameter("gkm", "synthetic").build()
+            val form = FormBody.Builder().add("__VIEWSTATE", "synthetic-state").build()
+            intercepted.newCall(Request.Builder().url(grades).header("Referer", referer.toString()).post(form).build())
+                .execute().close()
+            intercepted.newCall(Request.Builder().url(grades).get().build()).execute().close()
+            val (post, get) = requests
+            assertEquals(origin.toString().removeSuffix("/"), post.header("Origin"))
+            assertEquals(referer.toString(), post.header("Referer"))
+            assertEquals("application/x-www-form-urlencoded; charset=UTF-8", post.header("Content-Type"))
+            assertTrue(post.body!!.isOneShot())
+            assertEquals("close", post.header("Connection"))
+            assertEquals("close", get.header("Connection"))
+            assertEquals("tr-TR,tr;q=0.9", post.header("Accept-Language"))
+            assertEquals("WebView-$slot", post.header("User-Agent"))
+            assertNull(get.header("Origin"))
+            assertNull(get.header("X-MicrosoftAjax"))
+            assertNull(get.header("X-Requested-With"))
+        }
+    }
 
     @Test
     fun `browser probes combine origin directory and active page cookies and replay WebView headers`() = runTest {

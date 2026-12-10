@@ -2,6 +2,7 @@ package com.obes.app.data.academic
 
 import com.obes.app.data.remote.SessionExpiredException
 import com.obes.app.data.remote.ObsAccessException
+import com.obes.app.data.remote.SyncDiagnostic
 import com.obes.app.data.samsunProfile
 import com.obes.app.domain.academic.*
 import java.io.IOException
@@ -20,6 +21,71 @@ class AcademicSyncRepositoryTest {
     private val realSnapshot = AcademicSnapshot(courses = listOf(course))
     private var time = 10_000L
     private val cache = MemoryAcademicCache()
+
+    @Test
+    fun `exam details use the cache and manual refresh shares the cooldown without discarding values`() = runTest {
+        val grades = profile.pages.getValue("grades")
+        val statistics = checkNotNull(grades.examStatistics).copy(popupPaths = emptySet())
+        val postbackProfile = profile.copy(pages = profile.pages + ("grades" to grades.copy(examStatistics = statistics)))
+        val examId = PublishedExam.MIDTERM
+        val sample = course.copy(exams = listOf(PublishedExam(examId, "Vize", score = 71.0)))
+        val snapshot = realSnapshot.copy(courses = listOf(sample))
+        val diagnostics = mutableListOf<SyncDiagnostic>()
+        var calls = 0
+        val remote = object : ObsAcademicSource {
+            override suspend fun fetch(account: StudyAccount.Real, profile: com.obes.app.domain.profile.UniversityProfile) = snapshot
+            override suspend fun fetchExamAverage(
+                account: StudyAccount.Real, profile: com.obes.app.domain.profile.UniversityProfile, course: CourseId, examId: String,
+                savePostBack: suspend (List<String>, ExamPostBack) -> Unit,
+            ): FetchedExamAverage {
+                assertEquals(real, account)
+                assertEquals(sample.id, course)
+                assertEquals(PublishedExam.MIDTERM, examId)
+                if (++calls == 1) return FetchedExamAverage(63.45, inline = false)
+                throw SessionExpiredException()
+            }
+        }
+        val repository = AcademicSyncRepository(cache, remote, DemoAcademicSource { snapshot }, diagnostics::add) { time }
+        repository.refresh(real, postbackProfile)
+        assertEquals(ExamAverageResult.Cooldown(30_000), repository.fetchExamAverage(real, postbackProfile, sample.id, examId, force = true))
+        assertEquals(ExamAverageResult.Updated, repository.fetchExamAverage(real, postbackProfile, sample.id, examId, force = false))
+        assertEquals(ExamAverageResult.Cached, repository.fetchExamAverage(real, postbackProfile, sample.id, examId, force = false))
+        time += 30_000
+        assertEquals(ExamAverageResult.SessionExpired, repository.fetchExamAverage(real, postbackProfile, sample.id, examId, force = true))
+        assertEquals(63.45, cache.readExam(real, sample.id, examId)?.classAverage)
+        assertEquals(SessionStatus.EXPIRED, cache.status(real).session)
+        assertEquals(2, calls)
+        assertEquals(listOf("GRADES_TRIGGER_SUMMARY slot=PRIMARY courses=1 coursesWithTrigger=0 exams=1",
+            "code=EXAM_AVG_DETAIL_FETCHED slot=PRIMARY source=direct",
+            "code=SESSION_EXPIRED slot=PRIMARY exception=SessionExpiredException"), diagnostics.map(SyncDiagnostic::line))
+    }
+
+    @Test
+    fun `exam diagnostics distinguish missing action from an unrecognized detail response`() = runTest {
+        val secondary = StudyAccount.Real(profile.id, AccountSlot.SECONDARY.accountId("fixture"))
+        val exam = PublishedExam(PublishedExam.FINAL, "Final", score = 72.0)
+        val sample = course.copy(exams = listOf(exam))
+        val snapshot = realSnapshot.copy(courses = listOf(sample))
+        val diagnostics = mutableListOf<SyncDiagnostic>()
+        val results = listOf(ExamAverageLookup.NoTrigger(), ExamAverageLookup.ParseMiss()).iterator()
+        val remote = object : ObsAcademicSource {
+            override suspend fun fetch(account: StudyAccount.Real, profile: com.obes.app.domain.profile.UniversityProfile) = snapshot
+            override suspend fun fetchExamAverage(
+                account: StudyAccount.Real, profile: com.obes.app.domain.profile.UniversityProfile, course: CourseId, examId: String,
+                savePostBack: suspend (List<String>, ExamPostBack) -> Unit,
+            ) = results.next()
+        }
+        val repository = AcademicSyncRepository(cache, remote, DemoAcademicSource { snapshot }, diagnostics::add) { time }
+        repository.refresh(secondary, profile)
+        assertEquals(ExamAverageResult.NotFound,
+            repository.fetchExamAverage(secondary, profile, sample.id, exam.id, force = false))
+        assertEquals(ExamAverageResult.Unavailable(SyncErrorCode.EXAM_AVG_PARSE_MISS),
+            repository.fetchExamAverage(secondary, profile, sample.id, exam.id, force = false))
+        assertEquals(listOf("GRADES_TRIGGER_SUMMARY slot=SECONDARY courses=1 coursesWithTrigger=0 exams=1",
+            "code=EXAM_AVG_NO_TRIGGER slot=SECONDARY courseHasTrigger=false",
+            "code=EXAM_AVG_PARSE_MISS slot=SECONDARY requestedType=final availableTypesCount=0"),
+            diagnostics.map(SyncDiagnostic::line))
+    }
 
     @Test
     fun `refresh commits successful data and preserves it across expiry and I O failures`() = runTest {
@@ -144,6 +210,22 @@ class AcademicSyncRepositoryTest {
         private fun row(account: StudyAccount) = state.getOrPut(account) { MutableStateFlow(CachedAcademics()) }
         override fun observe(account: StudyAccount) = row(account)
         override suspend fun status(account: StudyAccount) = row(account).value.sync
+        override suspend fun readExam(account: StudyAccount.Real, course: CourseId, examId: String): PublishedExam? =
+            row(account).value.data.courses.find { it.id == course }?.exams?.find { it.id == examId }
+
+        override suspend fun writeExamAverage(
+            account: StudyAccount.Real, course: CourseId, examId: String, average: Double,
+        ): Boolean {
+            if (readExam(account, course, examId) == null) return false
+            val cell = row(account)
+            val data = cell.value.data
+            cell.value = cell.value.copy(data = data.copy(courses = data.courses.map {
+                if (it.id == course) it.copy(exams = it.exams.map { exam ->
+                    if (exam.id == examId) exam.copy(classAverage = average) else exam
+                }) else it
+            }))
+            return true
+        }
         override suspend fun clear(account: StudyAccount) {
             row(account).value = CachedAcademics()
         }

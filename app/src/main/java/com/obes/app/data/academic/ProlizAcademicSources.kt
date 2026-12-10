@@ -7,9 +7,13 @@ import com.obes.app.data.remote.ObsAccessException
 import com.obes.app.data.remote.ObsRequestTrace
 import com.obes.app.data.remote.WebFormsPage
 import com.obes.app.data.remote.WebFormsPostBackClient
+import com.obes.app.data.remote.examTransportException
 import com.obes.app.domain.academic.*
 import com.obes.app.domain.profile.UniversityProfile
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.IOException
+import java.io.EOFException
+import java.net.SocketException
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,6 +53,58 @@ internal class ProlizObsAcademicSource @Inject constructor(private val clients: 
             val grades = client.gradeTerms(profile)
             assembleSnapshot(grades, schedule = null, attendance = emptyList()).copy(gradesOnly = true)
         }
+
+    override suspend fun fetchExamAverage(
+        account: StudyAccount.Real, profile: UniversityProfile, course: CourseId, examId: String,
+        savePostBack: suspend (List<String>, ExamPostBack) -> Unit,
+    ): ExamAverageLookup = withContext(Dispatchers.IO) {
+        val client = clients.createExamStatistics(profile, account.localId)
+        try {
+            client.readExamAverage(profile, course, examId, savePostBack)
+        } catch (failure: IOException) {
+            val transport = examTransportException(failure)
+            if ((failure as? ObsAccessException)?.trace?.status != null ||
+                (transport !is SocketException && transport !is EOFException)
+            ) throw failure
+            kotlinx.coroutines.delay(400)
+            client.readExamAverage(profile, course, examId, savePostBack)
+        }
+    }
+
+    private suspend fun WebFormsPostBackClient.readExamAverage(
+        profile: UniversityProfile, course: CourseId, examId: String,
+        savePostBack: suspend (List<String>, ExamPostBack) -> Unit,
+    ): ExamAverageLookup {
+        val definition = profile.pages["grades"] ?: return ExamAverageLookup.NoTrigger()
+        if (definition.examStatistics == null) return ExamAverageLookup.NoTrigger()
+        val parser = GradeParser(definition)
+        val initial = open("grades")
+        val control = initial.parse { control("termControl") }
+        val page = if (control != null && control.selected != course.term) {
+            if (course.term !in control.remaining) return ExamAverageLookup.NoTrigger()
+            choose(initial, "termControl", course.term)
+        } else initial
+        val row = page.parse { parser.parse(html).expectTerm(course.term) }.items.singleOrNull {
+            CourseId.from(course.term, it.courseCode, it.section, it.courseName) == course
+        }
+        val exams = row?.parsedExams.orEmpty()
+        exams.mapNotNull { it.exam.postBack }.distinct().singleOrNull()?.let { postBack ->
+            savePostBack(exams.filter { it.exam.postBack == postBack }.map { it.exam.id }, postBack)
+        }
+        val courseHasTrigger = exams.any { it.action != null }
+        val exam = exams.singleOrNull { it.exam.id == examId } ?: return ExamAverageLookup.NoTrigger(courseHasTrigger)
+        exam.action?.let { action ->
+            val detail = openDetail(page, action)
+            val parsed = detail.parse { parser.inspectDetail(html, examId, exam.examScoped) }
+            reportDetailResponse(detail.responseStatus, detail.isDelta, false, parsed.tableCount, parsed.availableTypes)
+            parsed.average?.let { return FetchedExamAverage(it.value, inline = false, computed = it.computed) }
+            reportUnparsedDetail(detail)
+            return exam.exam.classAverage?.let { FetchedExamAverage(it, inline = true) }
+                ?: ExamAverageLookup.ParseMiss(parsed.availableTypes)
+        }
+        return exam.exam.classAverage?.let { FetchedExamAverage(it, inline = true) }
+            ?: ExamAverageLookup.NoTrigger(courseHasTrigger)
+    }
 
     private suspend fun WebFormsPostBackClient.gradeTerms(profile: UniversityProfile): List<ProlizTermPage<ProlizGrade>> {
         val parser = GradeParser(profile.pages.getValue("grades"))
@@ -135,7 +191,7 @@ private fun assembleSnapshot(
         val id = CourseId.from(page.term.key, row.courseCode, row.section, row.courseName)
         courses[id] = Course(id, row.courseName, row.credits, row.ects, PublishedGrade(
             row.midterm, row.finalExam, row.makeup, row.letterGrade, row.average,
-        ))
+        ), exams = row.parsedExams.map { it.exam })
     }
     val records = attendance.flatMap { page -> page.items.flatMap { row ->
         val id = CourseId(page.term.key, row.courseCode, row.section)

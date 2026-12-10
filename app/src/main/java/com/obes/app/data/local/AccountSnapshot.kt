@@ -16,6 +16,8 @@ data class EnrollmentSnapshot(
     @Relation(parentColumn = "id", entityColumn = "enrollmentId")
     val grade: GradeEntity?,
     @Relation(parentColumn = "id", entityColumn = "enrollmentId")
+    val exams: List<ExamEntity>,
+    @Relation(parentColumn = "id", entityColumn = "enrollmentId")
     val slots: List<ScheduleSlotEntity>,
     @Relation(parentColumn = "id", entityColumn = "enrollmentId")
     val attendance: List<AttendanceEntity>,

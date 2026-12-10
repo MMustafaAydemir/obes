@@ -1,5 +1,9 @@
 package com.obes.app.ui
 
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -10,9 +14,14 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.obes.app.domain.academic.*
+import java.math.BigDecimal
+import java.math.RoundingMode
 
 @Composable
 fun GradesScreen(state: ObesUiState, viewModel: ObesViewModel) {
@@ -26,7 +35,9 @@ fun GradesScreen(state: ObesUiState, viewModel: ObesViewModel) {
         } else null
     }
     val averages = state.averages
-    var editor by remember { mutableStateOf<CourseId?>(null) }
+    val online = if (state.preferences.active is StudyAccount.Real) rememberOnline() else false
+    val dialog by viewModel.examDialog.collectAsStateWithLifecycle()
+    var editor by remember(state.preferences.active, controls.simulator, state.term) { mutableStateOf<CourseId?>(null) }
     ScreenList {
         item {
             SectionTitle("Notlar")
@@ -78,11 +89,24 @@ fun GradesScreen(state: ObesUiState, viewModel: ObesViewModel) {
                 if (course.id.code.isNotBlank()) Text(course.id.code, style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary)
                 Text(course.name, style = MaterialTheme.typography.titleMedium)
+                val fixed = listOf(PublishedExam.MIDTERM, PublishedExam.FINAL, PublishedExam.MAKEUP)
+                val exams = course.exams.associateBy(PublishedExam::id)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GradeValue("Vize", course.grade?.midterm.formatted(1), Modifier.weight(1f))
-                    GradeValue("Final", course.grade?.finalExam.formatted(1), Modifier.weight(1f))
-                    GradeValue("Büt", course.grade?.makeup.formatted(1), Modifier.weight(1f))
+                    val labels = listOf("Vize", "Final", "Büt")
+                    val scores = listOf(course.grade?.midterm, course.grade?.finalExam, course.grade?.makeup)
+                    fixed.forEachIndexed { index, id ->
+                        GradeValue(labels[index], scores[index].formatted(1), Modifier.weight(1f)
+                            .examTap(course, exams[id], controls.simulator) { viewModel.openExam(course.id, id, online) })
+                    }
                     GradeValue("Harf", course.grade?.letter ?: "—", Modifier.weight(1f))
+                }
+                course.exams.filterNot { it.id in fixed }.chunked(3).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { exam ->
+                            GradeValue(exam.label, exam.score.formatted(1), Modifier.weight(1f)
+                                .examTap(course, exam, controls.simulator) { viewModel.openExam(course.id, exam.id, online) })
+                        }
+                    }
                 }
                 if (controls.simulator) {
                     val prediction = simulation?.predictions?.get(course.id)
@@ -110,14 +134,116 @@ fun GradesScreen(state: ObesUiState, viewModel: ObesViewModel) {
             )
         }
     }
+    dialog?.let {
+        ExamDetails(
+            it, online, close = viewModel::closeExam,
+            refresh = { viewModel.refreshExam(online) },
+            recover = { viewModel.closeExam(); viewModel.recoverExpiredSession() },
+        )
+    }
 }
+
+private fun Modifier.examTap(course: Course, exam: PublishedExam?, simulator: Boolean, open: () -> Unit): Modifier =
+    if (simulator || exam == null) this
+    else named("${course.id.code.ifBlank { course.name }} ${exam.label} sınav detayı")
+        .clickable(role = Role.Button, onClickLabel = "Sınav detayını aç", onClick = open)
 
 @Composable
 private fun GradeValue(label: String, value: String, modifier: Modifier) {
-    Column(modifier) {
+    Column(modifier.heightIn(min = 48.dp), verticalArrangement = Arrangement.Center) {
         Text(label, style = MaterialTheme.typography.labelMedium)
         Text(value, style = MaterialTheme.typography.titleMedium)
     }
+}
+
+@Composable
+private fun ExamDetails(
+    dialog: ExamDialogUi, online: Boolean, close: () -> Unit, refresh: () -> Unit, recover: () -> Unit,
+) {
+    val exam = dialog.exam
+    val weight = exam.weightPercent?.let { BigDecimal.valueOf(it).stripTrailingZeros().toPlainString().replace('.', ',') }
+    val title = if (weight == null) exam.label else "${exam.label} (%$weight)"
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = {
+            Column {
+                Text(dialog.course.name, style = MaterialTheme.typography.titleLarge)
+                Text(title, style = MaterialTheme.typography.titleSmall)
+            }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Metric("Senin Notun", exam.score.formatted())
+                HorizontalDivider()
+                val notice = when {
+                    dialog.sessionExpired -> "OBS oturumunuzun süresi doldu."
+                    dialog.connectionError -> dialog.notice
+                    dialog.realAccount && !online -> "İnternet bağlantısı yok."
+                    else -> dialog.notice
+                }
+                if (exam.classAverage != null || (!dialog.loading && notice == null)) {
+                    Metric("Sınıf Ortalaması", exam.classAverage.formatted())
+                } else {
+                    Text("Sınıf Ortalaması", style = MaterialTheme.typography.labelMedium)
+                }
+                exam.comparison()?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                if (dialog.loading) {
+                    CircularProgressIndicator(Modifier.size(20.dp).named("Sınıf ortalaması yükleniyor"), strokeWidth = 2.dp)
+                }
+                notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                if (!dialog.loading && exam.classAverage == null && notice == null) {
+                    Text("Bu sınav için sınıf ortalaması henüz açıklanmamış", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("Kapat") } },
+        dismissButton = {
+            if (dialog.sessionExpired && online) {
+                TextButton(onClick = recover) { Text("Oturumu Yenile") }
+            } else if (dialog.connectionError) {
+                TextButton(onClick = refresh, enabled = online && !dialog.loading) { Text("Tekrar Dene") }
+            } else if (dialog.realAccount && online) {
+                TextButton(onClick = refresh, enabled = !dialog.loading) { Text("Yenile") }
+            }
+        },
+    )
+}
+
+private fun PublishedExam.comparison(): String? {
+    val score = score ?: return null
+    val average = classAverage ?: return null
+    val difference = BigDecimal.valueOf(score).subtract(BigDecimal.valueOf(average))
+        .setScale(2, RoundingMode.HALF_UP).toDouble()
+    return when {
+        difference > 0 -> "Sınıf ortalamasının +${difference.formatted()} üstünde"
+        difference < 0 -> "Sınıf ortalamasının ${difference.formatted()} altında"
+        else -> "Sınıf ortalamasıyla eşit"
+    }
+}
+
+@Composable
+private fun rememberOnline(): Boolean {
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) }
+    fun onlineNow() = manager?.getNetworkCapabilities(manager.activeNetwork)
+        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    var online by remember(manager) { mutableStateOf(onlineNow()) }
+    DisposableEffect(manager) {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                online = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }
+
+            override fun onLost(network: Network) {
+                online = onlineNow()
+            }
+        }
+        manager?.registerDefaultNetworkCallback(callback)
+        online = onlineNow()
+        onDispose { manager?.unregisterNetworkCallback(callback) }
+    }
+    return online
 }
 
 @Composable

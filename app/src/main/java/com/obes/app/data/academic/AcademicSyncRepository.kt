@@ -2,11 +2,17 @@ package com.obes.app.data.academic
 
 import com.obes.app.data.remote.SessionExpiredException
 import com.obes.app.data.remote.diagnoseSync
+import com.obes.app.data.remote.ExamStatisticsCounts
 import com.obes.app.data.remote.SyncDiagnostic
+import com.obes.app.data.remote.diagnoseExamStatistics
 import com.obes.app.domain.academic.AcademicRepository
 import com.obes.app.domain.academic.AcademicSnapshot
 import com.obes.app.domain.academic.CachedAcademics
 import com.obes.app.domain.academic.GradeChange
+import com.obes.app.domain.academic.CourseId
+import com.obes.app.domain.academic.ExamAverageResult
+import com.obes.app.domain.academic.PublishedExam
+import com.obes.app.domain.academic.ExamPostBack
 import com.obes.app.domain.academic.GradingPolicy
 import com.obes.app.domain.academic.MANUAL_COOLDOWN_MS
 import com.obes.app.domain.academic.SessionStatus
@@ -29,11 +35,25 @@ internal interface AcademicCache {
     suspend fun reserveManual(account: StudyAccount.Real, now: Long, retryAt: Long): Long
     suspend fun commit(account: StudyAccount, snapshot: AcademicSnapshot, now: Long, policy: GradingPolicy): List<GradeChange>
     suspend fun clear(account: StudyAccount)
+    suspend fun readExam(account: StudyAccount.Real, course: CourseId, examId: String): PublishedExam?
+    suspend fun writeExamAverage(account: StudyAccount.Real, course: CourseId, examId: String, average: Double): Boolean
+    suspend fun writeExamPostBack(account: StudyAccount.Real, course: CourseId, exams: List<String>, postBack: ExamPostBack) = Unit
 }
+
+internal sealed interface ExamAverageLookup {
+    data class NoTrigger(val courseHasTrigger: Boolean = false) : ExamAverageLookup
+    data class ParseMiss(val availableTypesCount: Int = 0) : ExamAverageLookup
+}
+
+internal data class FetchedExamAverage(val value: Double, val inline: Boolean, val computed: Boolean = false) : ExamAverageLookup
 
 internal fun interface ObsAcademicSource {
     suspend fun fetch(account: StudyAccount.Real, profile: UniversityProfile): AcademicSnapshot
     suspend fun fetchGrades(account: StudyAccount.Real, profile: UniversityProfile): AcademicSnapshot = fetch(account, profile)
+    suspend fun fetchExamAverage(
+        account: StudyAccount.Real, profile: UniversityProfile, course: CourseId, examId: String,
+        savePostBack: suspend (List<String>, ExamPostBack) -> Unit = { _, _ -> },
+    ): ExamAverageLookup = ExamAverageLookup.NoTrigger()
 }
 
 internal fun interface DemoAcademicSource {
@@ -75,6 +95,72 @@ internal class AcademicSyncRepository(
         active.computeIfAbsent(account) { Mutex() }.withLock { cache.clear(account) }
     }
 
+    override suspend fun fetchExamAverage(
+        account: StudyAccount.Real, profile: UniversityProfile, course: CourseId, examId: String, force: Boolean,
+    ): ExamAverageResult {
+        require(account.profileId == profile.id)
+        val lock = active.computeIfAbsent(account) { Mutex() }
+        if (!lock.tryLock()) return ExamAverageResult.InProgress
+        return try {
+            val exam = cache.readExam(account, course, examId) ?: return ExamAverageResult.NotFound
+            if (!force && exam.classAverage != null) return ExamAverageResult.Cached
+            if (cache.status(account).session == SessionStatus.EXPIRED) return ExamAverageResult.SessionExpired
+            if (profile.pages["grades"]?.examStatistics == null) return ExamAverageResult.NotFound
+            if (force) {
+                val remaining = reserveManual(account)
+                if (remaining > 0) return ExamAverageResult.Cooldown(remaining)
+            }
+            val fetched = remote.fetchExamAverage(account, profile, course, examId) { exams, postBack ->
+                cache.writeExamPostBack(account, course, exams, postBack)
+            }
+            when (fetched) {
+                is ExamAverageLookup.NoTrigger -> {
+                    examDiagnostic(account, SyncErrorCode.EXAM_AVG_NO_TRIGGER, courseHasTrigger = fetched.courseHasTrigger)
+                    ExamAverageResult.NotFound
+                }
+                is ExamAverageLookup.ParseMiss -> {
+                    examDiagnostic(account, SyncErrorCode.EXAM_AVG_PARSE_MISS, requestedType = examId,
+                        availableTypesCount = fetched.availableTypesCount)
+                    ExamAverageResult.Unavailable(SyncErrorCode.EXAM_AVG_PARSE_MISS)
+                }
+                is FetchedExamAverage -> {
+                    val code = if (fetched.inline) SyncErrorCode.EXAM_AVG_INLINE_PARSED
+                        else SyncErrorCode.EXAM_AVG_DETAIL_FETCHED
+                    examDiagnostic(account, code, computed = fetched.computed.takeUnless { fetched.inline })
+                    if (cache.writeExamAverage(account, course, examId, fetched.value)) ExamAverageResult.Updated
+                    else {
+                        examDiagnostic(account, SyncErrorCode.EXAM_AVG_CACHE_MISS)
+                        ExamAverageResult.NotFound
+                    }
+                }
+            }
+        } catch (failure: IOException) {
+            val diagnostic = diagnoseExamStatistics(failure, account.slot)
+            report(diagnostic)
+            val code = diagnostic.code
+            if (code == SyncErrorCode.SESSION_EXPIRED || code == SyncErrorCode.COOKIE_MISSING) {
+                cache.setSession(account, SessionStatus.EXPIRED)
+                ExamAverageResult.SessionExpired
+            } else ExamAverageResult.Unavailable(code)
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    private fun examDiagnostic(
+        account: StudyAccount.Real, code: SyncErrorCode, counts: ExamStatisticsCounts? = null,
+        courseHasTrigger: Boolean? = null, requestedType: String? = null, availableTypesCount: Int? = null, computed: Boolean? = null,
+    ) {
+        report(SyncDiagnostic(code, "-", null, null, null, account.slot, examCounts = counts,
+            courseHasTrigger = courseHasTrigger, requestedExamType = requestedType,
+            availableExamTypes = availableTypesCount, computedExamAverage = computed))
+    }
+
+    private suspend fun reserveManual(account: StudyAccount.Real): Long {
+        val started = now()
+        return cache.reserveManual(account, started, started + MANUAL_COOLDOWN_MS)
+    }
+
     override suspend fun refresh(
         account: StudyAccount.Real,
         profile: UniversityProfile,
@@ -97,8 +183,7 @@ internal class AcademicSyncRepository(
     ): SyncResult {
         if (cache.status(account).session == SessionStatus.EXPIRED) return SyncResult.SessionExpired
         if (trigger == SyncTrigger.MANUAL) {
-            val started = now()
-            val remaining = cache.reserveManual(account, started, started + MANUAL_COOLDOWN_MS)
+            val remaining = reserveManual(account)
             if (remaining > 0) return SyncResult.Cooldown(remaining)
         }
         val snapshot = try {
@@ -116,6 +201,13 @@ internal class AcademicSyncRepository(
             }
             return SyncResult.Unavailable(diagnostic.code)
         }
-        return SyncResult.Updated(cache.commit(account, snapshot, now(), profile.grading))
+        val changes = cache.commit(account, snapshot, now(), profile.grading)
+        if (profile.pages["grades"]?.examStatistics != null) {
+            val graded = snapshot.courses.filter { it.grade != null }
+            examDiagnostic(account, SyncErrorCode.GRADES_TRIGGER_SUMMARY,
+                ExamStatisticsCounts(graded.size, graded.count { course -> course.exams.any(PublishedExam::hasDetail) },
+                    graded.sumOf { it.exams.size }))
+        }
+        return SyncResult.Updated(changes)
     }
 }

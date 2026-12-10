@@ -6,16 +6,16 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.Response
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 
 class SessionExpiredException internal constructor(internal val trace: ObsRequestTrace?) :
     IOException("The OBS session has expired.") {
     constructor() : this(null)
 }
 
-class SessionExpiryInterceptor(profile: UniversityProfile) : Interceptor {
+class SessionExpiryInterceptor(private val profile: UniversityProfile) : Interceptor {
     private val loginUrl = profile.loginUrl.toHttpUrl()
     private val signature = profile.login.selectors["expirySignature"]
-    private val submit = profile.login.selectors["expirySubmit"]
     private val expiryError = profile.login.selectors["expiryError"]
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -45,9 +45,16 @@ class SessionExpiryInterceptor(profile: UniversityProfile) : Interceptor {
         val content = response.body ?: return false
         val contentType = content.contentType()
         if (contentType != null && contentType.subtype !in setOf("html", "xhtml+xml")) return false
-        val document = Jsoup.parse(response.peekBody(512L * 1024).string())
-        return (signature != null && document.selectFirst(signature) != null &&
-            (submit == null || document.selectFirst(submit) != null)) ||
-            (expiryError != null && document.selectFirst(expiryError) != null)
+        return isObsLoginDocument(profile, Jsoup.parse(response.peekBody(512L * 1024).string()))
     }
+}
+
+internal fun isObsLoginDocument(profile: UniversityProfile, document: Document): Boolean {
+    val selectors = profile.login.selectors
+    val signature = selectors["expirySignature"]
+    val submit = selectors["expirySubmit"]
+    val expiryError = selectors["expiryError"]
+    return (signature != null && document.selectFirst(signature) != null &&
+        (submit == null || document.selectFirst(submit) != null)) ||
+        (expiryError != null && document.selectFirst(expiryError) != null)
 }

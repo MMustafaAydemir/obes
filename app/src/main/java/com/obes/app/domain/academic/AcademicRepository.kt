@@ -62,12 +62,25 @@ sealed interface SyncResult {
     data class Unavailable(val code: SyncErrorCode) : SyncResult
 }
 
+sealed interface ExamAverageResult {
+    data object Cached : ExamAverageResult
+    data object Updated : ExamAverageResult
+    data object NotFound : ExamAverageResult
+    data object InProgress : ExamAverageResult
+    data object SessionExpired : ExamAverageResult
+    data class Cooldown(val remainingMillis: Long) : ExamAverageResult
+    data class Unavailable(val code: SyncErrorCode) : ExamAverageResult
+}
+
 interface AcademicRepository {
     fun observe(account: StudyAccount): Flow<CachedAcademics>
     suspend fun enableDemo(profile: UniversityProfile): StudyAccount.Demo
     suspend fun markSignedIn(account: StudyAccount.Real)
     suspend fun resumeAfterSignIn(account: StudyAccount.Real, profile: UniversityProfile): SyncResult
     suspend fun clearCache(account: StudyAccount)
+    suspend fun fetchExamAverage(
+        account: StudyAccount.Real, profile: UniversityProfile, course: CourseId, examId: String, force: Boolean,
+    ): ExamAverageResult
     suspend fun refresh(
         account: StudyAccount.Real,
         profile: UniversityProfile,

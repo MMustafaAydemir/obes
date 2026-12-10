@@ -74,10 +74,45 @@ data class ObsPage(
     val path: String? = null,
     val selectors: Map<String, String> = emptyMap(),
     val menu: ObsMenuRoute? = null,
+    val examStatistics: ObsExamStatistics? = null,
 ) {
     init {
         require(path != null || menu != null) { "Provide a direct path or a menu route." }
         path?.let(::rootRelativePath)
+    }
+}
+
+@Serializable
+data class ObsExamStatistics(
+    val averageLabels: List<String>,
+    val examIdAttribute: String? = null,
+    val weightAttribute: String? = null,
+    val inlineAverageSelector: String? = null,
+    val inlineAverageAttributes: List<String> = emptyList(),
+    val averageHeaderSelector: String? = null,
+    val detailTriggerSelector: String? = null,
+    val detailTriggerAttributes: List<String> = emptyList(),
+    val coursePostBackSelector: String? = null,
+    val coursePostBackTargetPattern: String? = null,
+    val detailContainerSelector: String? = null,
+    val detailExamSelector: String? = null,
+    val detailExamLabelSelector: String? = null,
+    val detailAverageSelector: String? = null,
+    val detailSummaryTableSelector: String? = null,
+    val detailSummaryExamHeaderSelector: String? = null,
+    val detailSummaryAverageHeaderSelector: String? = null,
+    val detailKeyValueAverageSelector: String? = null,
+    val detailSectionTypes: Map<String, String> = emptyMap(),
+    val detailParticipantTableSelector: String? = null,
+    val detailParticipantScoreHeaderSelector: String? = null,
+    val detailFrequencyHeaderSelector: String? = null,
+    val detailIframeSelector: String? = null,
+    val popupPaths: Set<String> = emptySet(),
+) {
+    init {
+        popupPaths.forEach(::rootRelativePath)
+        coursePostBackTargetPattern?.let(::Regex)
+        detailSectionTypes.values.forEach(::Regex)
     }
 }
 

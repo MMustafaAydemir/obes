@@ -58,6 +58,122 @@ class ObesViewModelTest {
     private var createdModel: ObesViewModel? = null
 
     @Test
+    fun `connection failure offers retry and waits for the manual cooldown before reloading`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val exam = PublishedExam(PublishedExam.MIDTERM, "Vize", score = 70.0)
+            val course = actual.courses.single().copy(exams = listOf(exam))
+            cache.value = CachedAcademics(actual.copy(courses = listOf(course)))
+            coEvery { repo.fetchExamAverage(real, profile, id, exam.id, false) } returns
+                ExamAverageResult.Unavailable(SyncErrorCode.NETWORK_TIMEOUT)
+            coEvery { repo.fetchExamAverage(real, profile, id, exam.id, true) } returnsMany
+                listOf(ExamAverageResult.Cooldown(750), ExamAverageResult.Updated)
+            val viewModel = model()
+            runCurrent()
+            viewModel.selectTab(ObesTab.GRADES)
+            runCurrent()
+            viewModel.openExam(id, exam.id, online = true)
+            runCurrent()
+            assertEquals("Sınıf ortalaması alınamadı (bağlantı hatası)", viewModel.examDialog.value?.notice)
+            assertTrue(checkNotNull(viewModel.examDialog.value).connectionError)
+            assertNull(viewModel.examDialog.value?.exam?.classAverage)
+
+            viewModel.refreshExam(online = true)
+            runCurrent()
+            coVerify(exactly = 1) { repo.fetchExamAverage(real, profile, id, exam.id, true) }
+            assertTrue(checkNotNull(viewModel.examDialog.value).loading)
+            cache.value = CachedAcademics(actual.copy(courses = listOf(course.copy(exams = listOf(exam.copy(classAverage = 61.25))))))
+            advanceTimeBy(750)
+            runCurrent()
+            coVerify(exactly = 2) { repo.fetchExamAverage(real, profile, id, exam.id, true) }
+            assertFalse(checkNotNull(viewModel.examDialog.value).connectionError)
+            assertEquals(61.25, viewModel.examDialog.value?.exam?.classAverage)
+            assertNull(viewModel.examDialog.value?.notice)
+        } finally {
+            releaseModel()
+        }
+    }
+
+    @Test
+    fun `exam dialog reads Room offline closes and leaves simulator predictions out of cached exams`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val exam = PublishedExam(PublishedExam.MIDTERM, "Vize", 70.0, 40.0, 63.45, hasDetail = true)
+            val course = actual.courses.single().copy(exams = listOf(exam))
+            cache.value = CachedAcademics(actual.copy(courses = listOf(course)))
+            val viewModel = model()
+            runCurrent()
+            viewModel.selectTab(ObesTab.GRADES)
+            runCurrent()
+            viewModel.openExam(id, exam.id, online = false)
+            runCurrent()
+            assertEquals(course, viewModel.examDialog.value?.course)
+            assertEquals(exam, viewModel.examDialog.value?.exam)
+            assertFalse(checkNotNull(viewModel.examDialog.value).loading)
+            viewModel.closeExam()
+            runCurrent()
+            assertNull(viewModel.examDialog.value)
+
+            viewModel.openExam(id, exam.id, online = true)
+            runCurrent()
+            coVerify(exactly = 0) { repo.fetchExamAverage(any(), any(), any(), any(), any()) }
+            viewModel.setSimulator(true)
+            runCurrent()
+            assertNull(viewModel.examDialog.value)
+            viewModel.predict(id, GradePrediction.Scores(midterm = 100.0, midtermWeight = 40.0, finalWeight = 60.0))
+            viewModel.openExam(id, exam.id, online = true)
+            runCurrent()
+            assertNull(viewModel.examDialog.value)
+            assertEquals(exam, cache.value.data.courses.single().exams.single())
+            coVerify(exactly = 0) { repo.refresh(any(), any(), any()) }
+        } finally {
+            releaseModel()
+        }
+    }
+
+    @Test
+    fun `lazy dialog follows Room updates and a closed dialog cancels its request`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val exam = PublishedExam(PublishedExam.FINAL, "Final", score = 70.0, hasDetail = true)
+            val course = actual.courses.single().copy(exams = listOf(exam))
+            cache.value = CachedAcademics(actual.copy(courses = listOf(course)))
+            val pending = CompletableDeferred<ExamAverageResult>()
+            coEvery { repo.fetchExamAverage(real, profile, id, exam.id, false) } coAnswers { pending.await() }
+            val viewModel = model()
+            runCurrent()
+            viewModel.selectTab(ObesTab.GRADES)
+            runCurrent()
+            viewModel.openExam(id, exam.id, online = true)
+            runCurrent()
+            assertTrue(checkNotNull(viewModel.examDialog.value).loading)
+            val fetched = exam.copy(classAverage = 62.75)
+            cache.value = CachedAcademics(actual.copy(courses = listOf(course.copy(exams = listOf(fetched)))))
+            pending.complete(ExamAverageResult.Updated)
+            runCurrent()
+            assertEquals(fetched, viewModel.examDialog.value?.exam)
+            assertFalse(checkNotNull(viewModel.examDialog.value).loading)
+
+            var cancelled = false
+            coEvery { repo.fetchExamAverage(real, profile, id, exam.id, true) } coAnswers {
+                try {
+                    CompletableDeferred<ExamAverageResult>().await()
+                } finally {
+                    cancelled = true
+                }
+            }
+            viewModel.refreshExam(online = true)
+            runCurrent()
+            viewModel.selectTab(ObesTab.SUMMARY)
+            runCurrent()
+            assertTrue(cancelled)
+            assertNull(viewModel.examDialog.value)
+        } finally {
+            releaseModel()
+        }
+    }
+
+    @Test
     fun `demo mode presents its own snapshot then returns to the prior Room account`() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {

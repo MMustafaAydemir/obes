@@ -27,6 +27,30 @@ internal class RoomAcademicCache @Inject constructor(
     override suspend fun status(account: StudyAccount): SyncStatus =
         dao.readAccount(account.key)?.validated(account)?.toStatus() ?: SyncStatus()
 
+    override suspend fun readExam(account: StudyAccount.Real, course: CourseId, examId: String): PublishedExam? {
+        val enrollment = examEnrollment(account, course) ?: return null
+        return dao.readExam(enrollment.id, examId)?.published()
+    }
+
+    override suspend fun writeExamAverage(
+        account: StudyAccount.Real, course: CourseId, examId: String, average: Double,
+    ): Boolean = database.withTransaction {
+        val enrollment = examEnrollment(account, course) ?: return@withTransaction false
+        dao.updateExamAverage(enrollment.id, examId, average) == 1
+    }
+
+    override suspend fun writeExamPostBack(
+        account: StudyAccount.Real, course: CourseId, exams: List<String>, postBack: ExamPostBack,
+    ) = database.withTransaction {
+        val enrollment = examEnrollment(account, course) ?: return@withTransaction
+        dao.updateExamPostBack(enrollment.id, exams, postBack.target, postBack.argument)
+    }
+
+    private suspend fun examEnrollment(account: StudyAccount.Real, course: CourseId): EnrollmentEntity? {
+        dao.readAccount(account.key)?.validated(account) ?: return null
+        return dao.readExamEnrollments(account.key, course.term, course.code).singleOrNull { it.courseId() == course }
+    }
+
     override suspend fun setSession(account: StudyAccount.Real, session: SessionStatus) {
         database.withTransaction { dao.upsertAccount(readOrCreate(account).copy(sessionStatus = session.name)) }
     }
@@ -66,6 +90,9 @@ internal class RoomAcademicCache @Inject constructor(
             dao.upsertAccount(updated)
             dao.upsertTerms(snapshot.termLabels.map { (key, label) -> AcademicTermEntity(account.key, key, label) })
             val oldCourses = previous?.enrollments.orEmpty().associateBy { it.enrollment.courseId() }
+            val oldExams = previous?.enrollments.orEmpty().associate { row ->
+                row.enrollment.id to row.exams.associateBy(ExamEntity::examId)
+            }
             val newCourses = snapshot.courses.associateBy(Course::id)
             val incomingSections = newCourses.keys.groupBy { it.copy(section = "") }
             val enrollmentIds = oldCourses.mapValues { (_, row) -> row.enrollment.id }.toMutableMap()
@@ -98,6 +125,20 @@ internal class RoomAcademicCache @Inject constructor(
                         timestamp,
                     )
                 }
+            })
+            dao.upsertExams(newCourses.values.flatMap { course ->
+                if (course.grade == null) return@flatMap emptyList()
+                val enrollment = enrollmentIds.getValue(course.id)
+                val prior = oldExams[enrollment].orEmpty()
+                val incoming = course.exams.associateBy(PublishedExam::id)
+                incoming.values.map { exam ->
+                    val old = prior[exam.id]
+                    ExamEntity(
+                        enrollment, exam.id, exam.label, exam.score, exam.weightPercent ?: old?.weightPercent,
+                        exam.classAverage ?: old?.classAverage, exam.hasDetail || old?.hasDetail == true,
+                        exam.postBack?.target, exam.postBack?.argument,
+                    )
+                } + prior.values.filter { it.examId !in incoming && it.score != null }.map { it.copy(score = null) }
             })
             snapshot.scheduleTerm?.let { term ->
                 dao.deleteSchedule(account.key, term)
@@ -183,8 +224,12 @@ private fun AccountSnapshot.courses(): List<Course> = enrollments.map { row ->
         entity.courseId(), entity.courseName, entity.localCredits, entity.ectsCredits,
         row.grade?.let { PublishedGrade(it.midterm, it.finalExam, it.makeup, it.letterGrade, it.average) },
         row.grade?.updatedAtEpochMillis,
+        row.exams.map(ExamEntity::published),
     )
 }
+
+private fun ExamEntity.published() = PublishedExam(examId, label, score, weightPercent, classAverage, hasDetail,
+    postBackTarget?.let { target -> postBackArgument?.let { ExamPostBack(target, it) } })
 
 private fun AccountSnapshot.toDomain(): CachedAcademics {
     val labels = terms.associate { it.termKey to it.label }.toMutableMap()

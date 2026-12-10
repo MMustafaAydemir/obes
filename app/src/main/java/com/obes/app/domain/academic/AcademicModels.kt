@@ -18,6 +18,28 @@ data class PublishedGrade(
     val average: Double? = null,
 )
 
+data class PublishedExam(
+    val id: String,
+    val label: String,
+    val score: Double? = null,
+    val weightPercent: Double? = null,
+    val classAverage: Double? = null,
+    val hasDetail: Boolean = false,
+    val postBack: ExamPostBack? = null,
+) {
+    companion object {
+        const val MIDTERM = "midterm"
+        const val FINAL = "final"
+        const val MAKEUP = "makeup"
+        const val EXCUSED_MAKEUP = "mazeret"
+    }
+}
+
+@ConsistentCopyVisibility
+data class ExamPostBack internal constructor(val target: String, val argument: String) {
+    override fun toString() = "ExamPostBack(redacted)"
+}
+
 data class Course(
     val id: CourseId,
     val name: String,
@@ -25,6 +47,7 @@ data class Course(
     val ects: Double? = null,
     val grade: PublishedGrade? = null,
     val gradeUpdatedAt: Long? = null,
+    val exams: List<PublishedExam> = emptyList(),
 )
 
 data class ClassSlot(

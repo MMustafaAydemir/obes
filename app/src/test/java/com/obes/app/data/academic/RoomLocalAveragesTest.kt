@@ -27,6 +27,7 @@ class RoomLocalAveragesTest {
     private val terms = mutableMapOf<Pair<String, String>, AcademicTermEntity>()
     private val enrollments = mutableMapOf<String, EnrollmentEntity>()
     private val grades = mutableMapOf<String, GradeEntity>()
+    private val exams = mutableMapOf<Pair<String, String>, ExamEntity>()
     private val diagnostics = mutableListOf<SyncDiagnostic>()
     private val labels = mapOf("fall" to "2025-2026 Güz", "spring" to "2025-2026 Bahar", "active" to "2026-2027 Güz")
     private val profiles = mockk<UniversityProfiles>()
@@ -51,6 +52,33 @@ class RoomLocalAveragesTest {
         }
         coEvery { dao.upsertEnrollments(any()) } answers { firstArg<List<EnrollmentEntity>>().forEach { enrollments[it.id] = it } }
         coEvery { dao.upsertGrades(any()) } answers { firstArg<List<GradeEntity>>().forEach { grades[it.enrollmentId] = it } }
+        coEvery { dao.upsertExams(any()) } answers {
+            firstArg<List<ExamEntity>>().forEach { exams[it.enrollmentId to it.examId] = it }
+        }
+        coEvery { dao.readExamEnrollments(any(), any(), any()) } answers {
+            val account = firstArg<String>()
+            val term = secondArg<String>()
+            val code = thirdArg<String>()
+            enrollments.values.filter { it.accountId == account && it.termKey == term && it.courseCode == code }
+        }
+        coEvery { dao.readExam(any(), any()) } answers { exams[firstArg<String>() to secondArg<String>()] }
+        coEvery { dao.updateExamAverage(any(), any(), any()) } answers {
+            val key = firstArg<String>() to secondArg<String>()
+            val exam = exams[key]
+            if (exam == null) 0 else {
+                exams[key] = exam.copy(classAverage = thirdArg())
+                1
+            }
+        }
+        coEvery { dao.updateExamPostBack(any(), any(), any(), any()) } answers {
+            val enrollment = firstArg<String>()
+            secondArg<List<String>>().forEach { id ->
+                val key = enrollment to id
+                exams[key]?.let {
+                    exams[key] = it.copy(hasDetail = true, postBackTarget = thirdArg(), postBackArgument = arg(3))
+                }
+            }
+        }
         coEvery { dao.readAverageInputs(any()) } answers {
             val id = firstArg<String>()
             enrollments.values.filter { it.accountId == id }.mapNotNull { e ->
@@ -166,9 +194,39 @@ class RoomLocalAveragesTest {
         assertNotEquals(accounts[active.localId]?.gradeFingerprint, accounts[secondary.localId]?.gradeFingerprint)
     }
 
+    @Test
+    fun `exam detail and partial refresh stay in one account without changing grades or GPA`() = runTest {
+        val cache = newCache()
+        val secondary = StudyAccount.Real(profile.id, AccountSlot.SECONDARY.accountId("fixture"))
+        val course = course("fall", "SYN", "BB")
+        val id = PublishedExam.MIDTERM
+        val sample = PublishedExam(id, "Vize", score = 74.0, classAverage = 68.5)
+        fun snapshot(exam: PublishedExam) = AcademicSnapshot(listOf(course.copy(exams = listOf(exam))), termLabels = labels)
+        cache.commit(active, snapshot(sample), 1, profile.grading)
+        cache.commit(secondary, snapshot(sample.copy(classAverage = 81.25)), 2, profile.grading)
+        cache.commit(demo, snapshot(sample.copy(classAverage = null)), 3, profile.grading)
+        val postBack = ExamPostBack("grd_not_listesi\$ctl04\$btnIstatistik", "")
+        assertNull(cache.readExam(active, course.id, id)?.postBack)
+        cache.writeExamPostBack(active, course.id, listOf(id), postBack)
+        assertEquals(postBack, cache.readExam(active, course.id, id)?.postBack)
+        assertNull(cache.readExam(secondary, course.id, id)?.postBack)
+        assertTrue(cache.writeExamAverage(active, course.id, id, 66.75))
+        val before = cache.observe(active).first()
+        val changes = cache.commit(active, snapshot(sample.copy(classAverage = null)).copy(gradesOnly = true), 4, profile.grading)
+        assertTrue(changes.isEmpty())
+        assertEquals(66.75, cache.readExam(active, course.id, id)?.classAverage)
+        assertEquals(81.25, cache.readExam(secondary, course.id, id)?.classAverage)
+        assertNull(cache.observe(demo).first().data.courses.single().exams.single().classAverage)
+        assertEquals(before.averages, cache.observe(active).first().averages)
+        assertEquals(before.data.courses.single().gradeUpdatedAt, cache.observe(active).first().data.courses.single().gradeUpdatedAt)
+    }
+
     private fun snapshot(id: String): AccountSnapshot? = accounts[id]?.let { account ->
         AccountSnapshot(account, terms.values.filter { it.accountId == id }, enrollments.values.filter { it.accountId == id }
-            .map { EnrollmentSnapshot(it, grades[it.id], emptyList(), emptyList()) })
+            .map { enrollment ->
+                EnrollmentSnapshot(enrollment, grades[enrollment.id], exams.values.filter { it.enrollmentId == enrollment.id },
+                    emptyList(), emptyList())
+            })
     }
 
     private fun newCache() = RoomAcademicCache(database, profiles)

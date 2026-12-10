@@ -1,5 +1,6 @@
 package com.obes.app.debug
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.Instrumentation
 import android.app.UiAutomation
@@ -16,13 +17,18 @@ import android.view.PixelCopy
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.lifecycle.ViewModelProvider
 import com.obes.app.MainActivity
 import com.obes.app.data.remote.ProlizDirectLoginClient
 import com.obes.app.domain.academic.AccountSlot
+import com.obes.app.domain.academic.PublishedExam
+import com.obes.app.domain.academic.SessionStatus
 import com.obes.app.domain.academic.StudyAccount
+import com.obes.app.domain.profile.ThemeMode
 import com.obes.app.domain.profile.UniversityProfiles
 import com.obes.app.ui.ObesEvent
+import com.obes.app.ui.ObesTab
 import com.obes.app.ui.ObesViewModel
 import com.obes.app.ui.nativeLoginBlockReason
 import dagger.hilt.EntryPoint
@@ -56,6 +62,11 @@ class DemoSmokeInstrumentation : Instrumentation() {
         result.putInt("obesPid", android.os.Process.myPid())
         val status = try {
             automation = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            if (flow == "exam-averages" || flow == "live-exam-averages") {
+                automation.serviceInfo = automation.serviceInfo.apply {
+                    flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                }
+            }
             activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             val report = when (flow) {
                 "native-login" -> {
@@ -63,6 +74,8 @@ class DemoSmokeInstrumentation : Instrumentation() {
                     "Native giriş ekranı, parola kontrolü, varsayılan kapalı onay, canlı güvenlik görseli ve WebView ile Demo seçenekleri doğrulandı."
                 }
                 "live-agno" -> exerciseLiveAgno()
+                "exam-averages" -> exerciseExamAverages()
+                "live-exam-averages" -> exerciseLiveExamAverages()
                 "workspace" -> exerciseWorkspace()
                 "secondary-login" -> exerciseWorkspace(checkLogin = true)
                 "secondary-captcha" -> exerciseSecondaryCaptcha()
@@ -84,6 +97,189 @@ class DemoSmokeInstrumentation : Instrumentation() {
             Activity.RESULT_CANCELED
         }
         finish(status, result)
+    }
+
+    private fun exerciseExamAverages(): String = runBlocking {
+        lateinit var model: ObesViewModel
+        runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+        val starting = checkNotNull(withTimeoutOrNull(10_000) { model.state.first { it.ready } })
+        val wasDemo = starting.preferences.active is StudyAccount.Demo
+        if (!wasDemo) runOnMainSync { model.enterDemo() }
+        try {
+            check(withTimeoutOrNull(12_000) {
+                model.state.first { it.preferences.active is StudyAccount.Demo && it.cached.data.courses.isNotEmpty() }
+            } != null) { "Sentetik sınavlar yüklenemedi." }
+            runOnMainSync {
+                model.setTheme(ThemeMode.AMOLED)
+                model.selectTerm("20261")
+                model.setSimulator(false)
+            }
+            val gradeTab = runCatching { await("Notlar sekmesi") { find("Notlar sekmesi") } }.getOrNull()
+            if (gradeTab == null) return@runBlocking exerciseExamAveragesFromModel(model)
+            click(gradeTab, "Notlar sekmesi")
+            val midterm = "DEMO103 Vize sınav detayı"
+            val published = scrollTo(midterm)
+            check(find("Sınıf Ortalaması") == null && find("66,75") == null) { "Sınıf ortalaması ana listede görünüyor." }
+            check(capture("exam-list-amoled") > 0.25) { "AMOLED Notlar ekranında saf siyah doğrulanamadı." }
+            click(published, midterm)
+            await("sınav penceresi") { find("Senin Notun") }
+            check(find("Sınıf Ortalaması") != null && find("66,75") != null)
+            check(find("Vize (%40)") != null && find("Sınıf ortalamasının +7,25 üstünde") != null)
+            check(find("Yenile") == null) { "Demo penceresinde ağ eylemi var." }
+            click("Kapat")
+            await("pencere kapandı") { find(midterm)?.takeIf { find("Senin Notun") == null } }
+
+            for ((label, average) in listOf("Final" to "70,25", "Bütünleme" to "68,50", "Mazeret" to "59,25")) {
+                val exam = "DEMO103 $label sınav detayı"
+                click(scrollTo(exam), exam)
+                await("$label ortalaması") { find(average) }
+                click("Kapat")
+                await("pencere kapandı") { find("Notlar sekmesi")?.takeIf { find("Senin Notun") == null } }
+            }
+
+            val pending = "DEMO105 Vize sınav detayı"
+            click(scrollTo(pending), pending)
+            await("açıklanmamış ortalama") { find("Bu sınav için sınıf ortalaması henüz açıklanmamış") }
+            click("Kapat")
+            click(scrollTo("AGNO Simülatörü", AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD), "AGNO Simülatörü")
+            val editor = "DEMO103 sınav puanları"
+            val scoreEditor = scrollTo(editor)
+            check(find(midterm) == null) { "Simülatörde normal sınav dokunma eylemi etkin." }
+            click(scoreEditor, editor)
+            await("simülatör puan düzenleyicisi") { find("Sınav tahmini") }
+            check(find("Vize puanı") != null && find("Senin Notun") == null)
+            click("Vazgeç")
+            "USB Demo: Vize, Final, Bütünleme, Mazeret, açıklanmamış ortalama, AMOLED ve simülatör doğrulandı."
+        } finally {
+            runOnMainSync {
+                model.setTheme(starting.preferences.theme)
+                model.setSimulator(starting.controls.simulator)
+                starting.controls.term?.let(model::selectTerm)
+                model.selectTab(starting.controls.tab)
+                if (!wasDemo) model.exitDemo()
+            }
+            if (!wasDemo) withTimeoutOrNull(10_000) { model.state.first { it.preferences.active !is StudyAccount.Demo } }
+        }
+    }
+
+    private suspend fun exerciseExamAveragesFromModel(model: ObesViewModel): String {
+        runOnMainSync { model.selectTab(ObesTab.GRADES) }
+        val grades = checkNotNull(withTimeoutOrNull(8_000) {
+            model.state.first { it.controls.tab == ObesTab.GRADES && it.term == "20261" && it.preferences.theme == ThemeMode.AMOLED }
+        }) { "USB telefonda Demo Notlar durumu yüklenemedi." }
+        val published = grades.cached.data.courses.first { it.id.term == grades.term && it.id.code == "DEMO103" }
+        val pending = grades.cached.data.courses.first { it.id.term == grades.term && it.id.code == "DEMO105" }
+        runOnMainSync { model.openExam(published.id, "midterm", online = false) }
+        val detail = withTimeoutOrNull(8_000) { model.examDialog.first { it != null } }
+        check(detail?.exam?.classAverage == 66.75 && detail.exam.weightPercent == 40.0) { "USB Demo önbellek ortalaması yanlış." }
+        runOnMainSync { model.openExam(pending.id, "midterm", online = false) }
+        val unavailable = withTimeoutOrNull(8_000) { model.examDialog.first { it?.course?.id == pending.id } }
+        check(unavailable != null && unavailable.exam.classAverage == null) { "USB Demo açıklanmamış ortalaması yanlış." }
+        runOnMainSync { model.setSimulator(true) }
+        check(withTimeoutOrNull(8_000) { model.state.first { it.controls.simulator } } != null)
+        check(withTimeoutOrNull(8_000) { model.examDialog.first { it == null }; true } == true)
+        runOnMainSync { model.openExam(published.id, "midterm", online = false) }
+        check(model.examDialog.value == null) { "USB Demo simülatörde sınav penceresi açık kaldı." }
+        return "USB Demo: Room verisi ve pencere durumu cihazda doğrulandı; ekran hiyerarşisi erişilemedi."
+    }
+
+    private fun exerciseLiveExamAverages(): String = runBlocking {
+        lateinit var model: ObesViewModel
+        runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+        val starting = checkNotNull(withTimeoutOrNull(10_000) { model.state.first { it.ready } })
+        val original = starting.preferences.active
+        if (original is StudyAccount.Demo) return@runBlocking "Canlı OBS: Demo modu açık."
+        val results = mutableListOf<String>()
+        try {
+            for (slot in AccountSlot.entries) {
+                val account = starting.preferences.account(slot)
+                if (account == null) {
+                    results += "${slot.name}: kayıtlı canlı oturum yok."
+                    continue
+                }
+                if (model.state.value.preferences.active != account) runOnMainSync { model.openNotificationGrades(slot) }
+                var cached = withTimeoutOrNull(12_000) {
+                    model.state.first { it.preferences.active == account &&
+                        (it.cached.sync.lastSuccessAt != null || it.cached.sync.session != SessionStatus.UNKNOWN) }
+                }
+                if (cached == null || cached.cached.sync.session == SessionStatus.EXPIRED) {
+                    results += "${slot.name}: canlı oturum doğrulanamadı."
+                    continue
+                }
+                if (slot == AccountSlot.SECONDARY) {
+                    val notice = async(start = CoroutineStart.UNDISPATCHED) { model.events.first() }
+                    runOnMainSync { model.refresh() }
+                    withTimeoutOrNull(55_000) { notice.await() }
+                    notice.cancel()
+                    cached = model.state.value
+                    if (cached.cached.sync.session == SessionStatus.EXPIRED) {
+                        results += "${slot.name}: canlı oturum yenilenmeli."
+                        continue
+                    }
+                }
+                val published = cached.cached.data.courses.sortedByDescending { it.id.term }
+                    .flatMap { course -> course.exams.filter { it.score != null }.map { course to it } }
+                val types = setOf(PublishedExam.MIDTERM, PublishedExam.FINAL, PublishedExam.MAKEUP, PublishedExam.EXCUSED_MAKEUP)
+                val candidates = published.filter { it.second.hasDetail && it.second.id in types }.sortedBy { it.second.classAverage != null }
+                    .distinctBy { it.second.id }.take(3)
+                if (candidates.isEmpty()) {
+                    results += "${slot.name}: açıklanmış sınav ${published.size}, bunların içinde kullanılabilir tetikleyici yok."
+                    continue
+                }
+                var verified = 0
+                var opened = 0
+                for ((course, exam) in candidates) {
+                    runOnMainSync {
+                        model.setSimulator(false)
+                        model.selectTerm(course.id.term)
+                        model.selectTab(ObesTab.GRADES)
+                    }
+                    check(withTimeoutOrNull(8_000) { model.state.first { it.preferences.active == account &&
+                        it.term == course.id.term && it.controls.tab == ObesTab.GRADES && !it.controls.simulator } } != null)
+                    await("not listesi") { Unit.takeIf { find("Sınıf Ortalaması") == null } }
+                    val tag = "${course.id.code.ifBlank { course.name }} ${exam.label} sınav detayı"
+                    val node = find(tag) ?: runCatching { scrollTo(tag, safeDescription = "açıklanmış sınav denetimi") }.getOrNull()
+                        ?: runCatching { scrollTo(tag, AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,
+                            safeDescription = "açıklanmış sınav denetimi") }.getOrNull()
+                        ?: continue
+                    click(node, "açıklanmış sınav denetimi")
+                    opened++
+                    val detail = withTimeoutOrNull(25_000) {
+                        model.examDialog.first { it?.course?.id == course.id && it.exam.id == exam.id && !it.loading &&
+                            (it.exam.classAverage != null || it.notice != null) }
+                    }
+                    val average = detail?.exam?.classAverage
+                    if (average != null) {
+                        val expected = String.format(java.util.Locale.forLanguageTag("tr-TR"), "%.2f", average)
+                        val rendered = runCatching {
+                            await("canlı sınav penceresi") {
+                                find("Sınıf Ortalaması")?.takeIf {
+                                    find(expected) != null && (findPrefix("Sınıf ortalamasının ") != null ||
+                                        find("Sınıf ortalamasıyla eşit") != null)
+                                }
+                            }
+                        }.isSuccess
+                        if (rendered) verified++
+                    }
+                    runOnMainSync { model.closeExam() }
+                }
+                results += if (verified > 0) "${slot.name}: açılan ${opened} açıklanmış sınavın ${verified} tanesinde ortalama ve fark ekranda doğrulandı."
+                    else "${slot.name}: açıklanmış sınavların sayısal ortalaması ekranda doğrulanamadı."
+            }
+        } finally {
+            val originalSlot = (original as? StudyAccount.Real)?.slot
+            if (originalSlot != null && model.state.value.preferences.activeSlot != originalSlot) {
+                runOnMainSync { model.openNotificationGrades(originalSlot) }
+                withTimeoutOrNull(8_000) { model.state.first { it.preferences.active == original } }
+            }
+            runOnMainSync {
+                model.closeExam()
+                model.setSimulator(starting.controls.simulator)
+                starting.controls.term?.let(model::selectTerm)
+                model.selectTab(starting.controls.tab)
+            }
+        }
+        results.joinToString("\n")
     }
 
     private fun exerciseLiveAgno(): String {
@@ -327,6 +523,7 @@ class DemoSmokeInstrumentation : Instrumentation() {
         label: String,
         direction: Int = AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,
         prefix: Boolean = false,
+        safeDescription: String = label,
     ): AccessibilityNodeInfo {
         fun locate() = if (prefix) findPrefix(label) else find(label)
         repeat(8) {
@@ -337,10 +534,10 @@ class DemoSmokeInstrumentation : Instrumentation() {
             val scrolled = appNodes().any { node ->
                 node.actionList.any { (it.id == direction || it.id == alternative) && node.performAction(it.id) }
             }
-            if (!scrolled) swipe(direction, label)
+            if (!scrolled) swipe(direction, safeDescription)
             SystemClock.sleep(340)
         }
-        return await(label, read = ::locate)
+        return await(safeDescription, read = ::locate)
     }
 
     private fun swipe(direction: Int, label: String) {
@@ -390,9 +587,10 @@ class DemoSmokeInstrumentation : Instrumentation() {
         }
 
     private fun appNodes(): Sequence<AccessibilityNodeInfo> {
-        val root = automation.rootInActiveWindow ?: return emptySequence()
-        if (root.packageName?.toString() != targetContext.packageName) return emptySequence()
-        return descendants(root).filter { it.isVisibleToUser }
+        val active = sequenceOf(automation.rootInActiveWindow).filterNotNull()
+        val windows = automation.windows.asSequence().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.mapNotNull { it.root }
+        return (active + windows).filter { it.packageName?.toString() == targetContext.packageName }
+            .distinctBy { it.windowId }.flatMap(::descendants).filter { it.isVisibleToUser }
     }
 
     private fun descendants(root: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {

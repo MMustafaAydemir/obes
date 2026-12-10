@@ -58,6 +58,37 @@
       "properties": {
         "path": { "type": "string", "pattern": "^/(?!/)[^#]*$" },
         "menu": { "$ref": "#/$defs/menu" },
+        "examStatistics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["averageLabels"],
+          "properties": {
+            "averageLabels": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+            "examIdAttribute": { "type": "string", "minLength": 1 },
+            "weightAttribute": { "type": "string", "minLength": 1 },
+            "inlineAverageSelector": { "type": "string", "minLength": 1 },
+            "inlineAverageAttributes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "averageHeaderSelector": { "type": "string", "minLength": 1 },
+            "detailTriggerSelector": { "type": "string", "minLength": 1 },
+            "detailTriggerAttributes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "detailContainerSelector": { "type": "string", "minLength": 1 },
+            "detailExamSelector": { "type": "string", "minLength": 1 },
+            "detailExamLabelSelector": { "type": "string", "minLength": 1 },
+            "detailAverageSelector": { "type": "string", "minLength": 1 },
+            "detailSummaryTableSelector": { "type": "string", "minLength": 1 },
+            "detailSummaryExamHeaderSelector": { "type": "string", "minLength": 1 },
+            "detailSummaryAverageHeaderSelector": { "type": "string", "minLength": 1 },
+            "detailKeyValueAverageSelector": { "type": "string", "minLength": 1 },
+            "detailSectionTypes": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } },
+            "detailParticipantTableSelector": { "type": "string", "minLength": 1 },
+            "detailParticipantScoreHeaderSelector": { "type": "string", "minLength": 1 },
+            "detailFrequencyHeaderSelector": { "type": "string", "minLength": 1 },
+            "coursePostBackSelector": { "type": "string", "minLength": 1 },
+            "coursePostBackTargetPattern": { "type": "string", "minLength": 1 },
+            "detailIframeSelector": { "type": "string", "minLength": 1 },
+            "popupPaths": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^/(?!/)[^?#]*$" } }
+          }
+        },
         "selectors": {
           "type": "object",
           "additionalProperties": { "type": "string", "minLength": 1 }

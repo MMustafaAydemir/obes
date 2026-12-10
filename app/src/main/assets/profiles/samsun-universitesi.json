@@ -40,6 +40,32 @@
   "pages": {
     "grades": {
       "path": "/oibs/std/not_listesi_op.aspx",
+      "examStatistics": {
+        "averageLabels": ["Sınava Giren Öğrencilerin Ortalaması", "Sınıf Ortalaması", "Sınav Ortalaması", "Sınıf Ort.", "Sınıf Ort", "S.Ort.", "S.Ort", "Ortalaması", "Ortalama", "Ort.", "Ort"],
+        "examIdAttribute": "data-exam-id",
+        "weightAttribute": "data-weight",
+        "inlineAverageSelector": ".class-average, .sinif-ortalama, [data-class-average], [data-average], [data-sinif-ort], [title]",
+        "inlineAverageAttributes": ["data-class-average", "data-sinif-ort", "data-average", "title"],
+        "averageHeaderSelector": "th",
+        "coursePostBackSelector": "a[id*=btnIstatistik], a[href*=__doPostBack]:is([accesskey=i], :matchesOwn((?iu)^\\s*İstatistik\\s*$))",
+        "coursePostBackTargetPattern": "(?:[A-Za-z][A-Za-z0-9_]*\\$)*grd_not_listesi\\$ctl[0-9]+\\$btnIstatistik",
+        "detailTriggerSelector": "a.exam-statistics, button.exam-statistics, a.exam-detail, button.exam-detail, [data-exam-statistics], [data-statistics-url], [data-exam-detail], :is(a, button, input):is([id~=(?iu)istatistik], [title~=(?iu)istatistik|sınıf ort], [aria-label~=(?iu)istatistik|sınıf ort], [value~=(?iu)^istatistik$], :matchesOwn((?iu)^\\s*(?:Sınav )?İstatistik(?:leri)?\\s*$)), a:has(> [title~=(?iu)istatistik])",
+        "detailTriggerAttributes": ["data-statistics-url", "data-exam-detail", "data-url", "data-href", "href", "onclick"],
+        "detailContainerSelector": "#exam-statistics, .exam-statistics-panel, [data-exam-statistics-result], :is(div, section, table)[id~=(?iu)istatistik]",
+        "detailExamSelector": "[data-exam-id], .exam-statistics-row, tr:has(> .exam-label)",
+        "detailExamLabelSelector": ".exam-label, [data-exam-label]",
+        "detailAverageSelector": ".class-average, .sinif-ortalama, [data-class-average], [data-average], [data-sinif-ort]",
+        "detailSummaryTableSelector": "table",
+        "detailSummaryExamHeaderSelector": ":is(th, td):matches((?iu)^\\s*(?:Sınav(?: Adı| Türü| Tipi)?|Değerlendirme)\\s*$)",
+        "detailSummaryAverageHeaderSelector": ":is(th, td):matches((?iu)^\\s*(?:(?:Sınava\\s+Giren(?:lerin|\\s+(?:Öğrencilerin|Öğr\\.))?|Sınıf|Sınav)\\s+)?(?:Not\\s+)?Ortalama(?:sı)?\\s*$|^\\s*(?:S\\.\\s*)?Ort\\.?\\s*$)",
+        "detailKeyValueAverageSelector": ":is(td, th):matches((?iu)ortalama|\\bort\\.?\\b)",
+        "detailSectionTypes": {"midterm": "(?iu)^(?!.*\\bmazeret\\b).*\\b(?:vize|ara\\s*s[ıi]nav[ıi]?)\\b", "final": "(?iu)^(?!.*\\bmazeret\\b).*\\b(?:final|yarıyıl sonu)\\b", "makeup": "(?iu)^(?!.*\\bmazeret\\b).*\\b(?:büt|bütünleme)\\b", "mazeret": "(?iu)\\bmazeret\\b"},
+        "detailParticipantTableSelector": "table[data-exam-participants], table.exam-participants, table:has(:is(th, td):matches((?iu)^\\s*(?:Sınav Puanı|Sınav Notu|Puan)\\s*$))",
+        "detailParticipantScoreHeaderSelector": ":is(th, td):matches((?iu)^\\s*(?:Sınav Puanı|Sınav Notu|Puan|Not)\\s*$)",
+        "detailFrequencyHeaderSelector": ":is(th, td):matches((?iu)^\\s*(?:Frekans|Adet|Öğrenci Sayısı|Kişi Sayısı)\\s*$)",
+        "detailIframeSelector": "iframe[src], frame[src]",
+        "popupPaths": ["/oibs/start.aspx", "/oibs/acd/new_not_giris_istatistik.aspx"]
+      },
       "menu": {
         "shellPath": "/oibs/std/index.aspx?curOp=0",
         "linkSelector": "a[href*=not_listesi_op.aspx], a:matches((?iu)^\\s*Not (Listesi|Bilgisi|Görüntüleme)\\s*$), button:matches((?iu)^\\s*Not Listesi\\s*$)",

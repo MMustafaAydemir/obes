@@ -7,6 +7,8 @@ import androidx.room.Room
 import com.obes.app.data.local.ObesDatabase
 import com.obes.app.data.local.StudentDataDao
 import com.obes.app.data.local.localAveragesMigration
+import com.obes.app.data.local.examStatisticsMigration
+import com.obes.app.data.local.examPostBackMigration
 import com.obes.app.data.session.EncryptedSessionSerializer
 import com.obes.app.data.session.EncryptedCredentialSerializer
 import com.obes.app.data.session.EncryptedCredentialStore
@@ -24,7 +26,8 @@ object StorageModule {
     @Provides
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): ObesDatabase =
-        Room.databaseBuilder(context, ObesDatabase::class.java, "obes.db").addMigrations(localAveragesMigration).build()
+        Room.databaseBuilder(context, ObesDatabase::class.java, "obes.db")
+            .addMigrations(localAveragesMigration, examStatisticsMigration, examPostBackMigration).build()
 
     @Provides
     fun provideStudentDataDao(database: ObesDatabase): StudentDataDao = database.studentDataDao()

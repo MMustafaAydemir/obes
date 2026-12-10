@@ -85,6 +85,30 @@ data class GradeEntity(
 )
 
 @Entity(
+    tableName = "exams",
+    primaryKeys = ["enrollmentId", "examId"],
+    foreignKeys = [
+        ForeignKey(
+            entity = EnrollmentEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["enrollmentId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class ExamEntity(
+    val enrollmentId: String,
+    val examId: String,
+    val label: String,
+    val score: Double?,
+    val weightPercent: Double?,
+    val classAverage: Double?,
+    val hasDetail: Boolean,
+    val postBackTarget: String? = null,
+    val postBackArgument: String? = null,
+)
+
+@Entity(
     tableName = "schedule_slots",
     primaryKeys = ["enrollmentId", "dayOfWeek", "startMinuteOfDay", "endMinuteOfDay"],
     foreignKeys = [

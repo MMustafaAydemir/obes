@@ -1,5 +1,7 @@
 package com.obes.app.data.remote
 
+import com.obes.app.BuildConfig
+import com.obes.app.domain.academic.AccountSlot
 import com.obes.app.data.proliz.ProlizDocument
 import com.obes.app.data.proliz.ProlizFormatException
 import com.obes.app.domain.academic.SyncErrorCode
@@ -7,6 +9,7 @@ import com.obes.app.domain.profile.ObsMenuRoute
 import com.obes.app.domain.profile.ObsPage
 import com.obes.app.domain.profile.UniversityProfile
 import java.io.IOException
+import java.net.ProtocolException
 import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -19,11 +22,57 @@ class WebFormsPage internal constructor(
     val html: String,
     internal val url: HttpUrl,
     internal val definition: ObsPage,
+    internal val responseStatus: Int = 200,
+    internal val isDelta: Boolean = false,
+)
+
+internal sealed interface WebFormsAction {
+    data class Url(val reference: String) : WebFormsAction {
+        override fun toString() = "WebFormsAction.Url"
+    }
+    data class PostBack(val target: String, val argument: String) : WebFormsAction {
+        override fun toString() = "WebFormsAction.PostBack"
+    }
+}
+
+private val postBackTarget = Regex("""__doPostBack\s*\(\s*(?:'([^']+)'|"([^"]+)")\s*,\s*(?:'([^']*)'|"([^"]*)")\s*\)""")
+private val detailPostBack = Regex(
+    """(?:javascript:\s*)?(?:return\s+)?""" + postBackTarget.pattern + """\s*;?\s*(?:return\s+false\s*;?)?""",
+    RegexOption.IGNORE_CASE,
+)
+private val detailPostBackOptions = Regex(
+    """(?:javascript:\s*)?(?:return\s+)?WebForm_DoPostBackWithOptions\(\s*new\s+WebForm_PostBackOptions\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*,\s*(?:true|false)\s*,\s*['"][^'"]*['"]\s*,\s*['"]['"]\s*,\s*(?:true|false)\s*,\s*(?:true|false)\s*\)\s*\)\s*;?\s*(?:return\s+false\s*;?)?""",
+    RegexOption.IGNORE_CASE,
+)
+private val detailPopup = Regex(
+    """(?:javascript:\s*)?(?:return\s+)?(?:window\.)?open\(\s*(['"])([^'"\r\n]+)\1(?:\s*,\s*['"][^'"\r\n]*['"]){0,2}\s*\)\s*;?\s*(?:return\s+false\s*;?)?""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun webFormsAction(raw: String): WebFormsAction? {
+    val reference = raw.trim()
+    detailPostBack.matchEntire(reference)?.let { return it.postBack() }
+    detailPostBackOptions.matchEntire(reference)?.let {
+        return WebFormsAction.PostBack(it.groupValues[1], it.groupValues[2])
+    }
+    detailPopup.matchEntire(reference)?.let {
+        return WebFormsAction.Url(it.groupValues[2])
+    }
+    if (reference.isEmpty() || reference.startsWith('#') ||
+        reference.any { it.isWhitespace() || it in """()'"<>""" } ||
+        (!reference.contains('/') && !reference.substringBefore('?').endsWith(".aspx", true) && !reference.startsWith('?'))
+    ) return null
+    return WebFormsAction.Url(reference)
+}
+
+private fun MatchResult.postBack() = WebFormsAction.PostBack(
+    groups[1]?.value ?: groupValues[2], groups[3]?.value ?: groupValues[4],
 )
 
 class WebFormsPostBackClient internal constructor(
     private val profile: UniversityProfile,
     private val calls: Call.Factory,
+    private val examSlot: AccountSlot? = null,
 ) {
     private val origin = profile.baseUrl.toHttpUrl()
 
@@ -62,13 +111,15 @@ class WebFormsPostBackClient internal constructor(
         eventTarget: String,
         eventArgument: String = "",
         fieldOverrides: Map<String, String> = emptyMap(),
+        usePageReferer: Boolean = false,
     ): WebFormsPage {
         require(fieldOverrides.keys.none { it.startsWith("__") }) {
             "WebForms state fields come from the current page."
         }
         val markup = ProlizDocument(page.definition)
+        val document = Jsoup.parse(page.html)
         val form = try {
-            markup.required(Jsoup.parse(page.html), "form")
+            markup.required(document, "form")
         } catch (failure: ProlizFormatException) {
             throw ObsAccessException(SyncErrorCode.PARSE_FAILED, ObsRequestTrace(page.url), failure)
         }
@@ -76,14 +127,110 @@ class WebFormsPostBackClient internal constructor(
             throw ObsAccessException(SyncErrorCode.PARSE_FAILED, ObsRequestTrace(page.url))
         }
         val destination = page.url.resolveObsUrl(form.attr("action").ifBlank { page.url.toString() })
-        val fields = form.select(markup.selector("fields")).flatMap(::controlValues)
+        val controls = form.select(markup.selector("fields"))
+        val fields = if (examSlot != null || usePageReferer) statisticsFormFields(controls, page.url)
+            else controls.flatMap(::controlValues)
         val overrides = fieldOverrides + mapOf(
             "__EVENTTARGET" to eventTarget,
             "__EVENTARGUMENT" to eventArgument,
         )
-        val body = webFormsBody(fields, overrides)
-        val result = exchange(Request.Builder().url(destination).post(body).build())
-        return WebFormsPage(result.html, result.url, page.definition)
+        val popupPaths = page.definition.examStatistics?.popupPaths.orEmpty()
+        val async = page.definition.examStatistics?.let { webFormsAsyncPostBack(form, eventTarget) }
+        val asyncFields = if (async == null) emptyMap() else
+            mapOf(async.manager to "${async.panel}|$eventTarget", "__ASYNCPOST" to "true")
+        val request = Request.Builder().url(destination).post(webFormsBody(fields, overrides + asyncFields))
+        if (usePageReferer || async != null || examSlot != null) request.header("Referer", page.url.toString())
+        if (async != null) request.header("X-MicrosoftAjax", "Delta=true")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("Accept", "*/*")
+
+        val result = exchange(request.build(), documentNavigation = usePageReferer, detailRequest = usePageReferer)
+        val delta = try {
+            parseWebFormsDelta(result.html)
+        } catch (failure: ProtocolException) {
+            throw ObsAccessException(SyncErrorCode.NETWORK_PROTOCOL, result.trace, failure)
+        }
+        val redirect = delta?.redirect?.let(result.url::resolveObsUrl)
+        if (redirect != null) {
+            if (redirect.encodedPath.equals(profile.loginUrl.toHttpUrl().encodedPath, ignoreCase = true)) {
+                throw SessionExpiredException(result.trace.copy(redirect = redirect))
+            }
+            if (usePageReferer && popupPaths.isNotEmpty() && popupPaths.none { it.equals(redirect.encodedPath, true) }) {
+                throw ObsAccessException(SyncErrorCode.NETWORK_PROTOCOL, result.trace)
+            }
+            if (usePageReferer) reportDetailResponse(result.code, true, true)
+            return openDocument(page.definition, result.url, redirect, detailRequest = usePageReferer)
+        }
+        val html = delta?.applyTo(document, markup.selector("form")) ?: result.html
+        val resultDocument = Jsoup.parse(html)
+        if (isObsLoginDocument(profile, resultDocument)) throw SessionExpiredException(result.trace)
+        if (usePageReferer && popupPaths.isNotEmpty()) {
+            val scripts = delta?.popupScripts() ?: resultDocument.getElementsByTag("script").map(Element::data)
+            val popup = popupUrl(result.url, resultDocument, scripts, page.definition)
+            if (popup != null) {
+                reportDetailResponse(result.code, delta != null, true, resultDocument.select("table").size)
+                return openDocument(page.definition, result.url, popup)
+            }
+        }
+        return WebFormsPage(html, result.url, page.definition, result.code, delta != null)
+    }
+
+    internal suspend fun openDetail(page: WebFormsPage, action: WebFormsAction): WebFormsPage = when (action) {
+        is WebFormsAction.PostBack -> postBack(page, action.target, action.argument, usePageReferer = true)
+        is WebFormsAction.Url -> openDocument(page.definition, page.url, page.url.resolveObsUrl(action.reference))
+    }
+
+    private suspend fun openDocument(
+        definition: ObsPage, referer: HttpUrl, target: HttpUrl, detailRequest: Boolean = true,
+    ): WebFormsPage {
+        val allowed = definition.examStatistics?.popupPaths.orEmpty().takeIf { paths ->
+            paths.any { it.equals(target.encodedPath, true) }
+        }.orEmpty()
+        var next = target
+        var previous = referer
+        val visited = mutableSetOf(referer, target)
+        repeat(5) {
+            val result = exchange(Request.Builder().url(next).header("Referer", previous.toString()).build(),
+                documentNavigation = true, allowedRedirectPaths = allowed, detailRequest = detailRequest)
+            val document = Jsoup.parse(result.html)
+            if (isObsLoginDocument(profile, document)) throw SessionExpiredException(result.trace)
+            visited.add(result.url)
+            val popup = popupUrl(result.url, document, document.getElementsByTag("script").map(Element::data), definition)
+            if (popup == null || !visited.add(popup)) return WebFormsPage(result.html, result.url, definition, result.code)
+            if (detailRequest) reportDetailResponse(result.code, false, true, document.select("table").size)
+            previous = result.url
+            next = popup
+        }
+        throw ObsAccessException(SyncErrorCode.NETWORK_PROTOCOL, ObsRequestTrace(next))
+    }
+
+    private fun popupUrl(base: HttpUrl, document: Document, scripts: List<String>, definition: ObsPage): HttpUrl? {
+        val config = definition.examStatistics ?: return null
+        val frames = config.detailIframeSelector?.let(document::select).orEmpty().asSequence().map { it.attr("src") }
+        val references = scripts.asSequence().flatMap { script ->
+            quotedPage.findAll(script).map { match ->
+                match.groupValues[1].replace("\\/", "/").replace("\\u0026", "&", ignoreCase = true)
+                    .replace("\\x26", "&", ignoreCase = true).replace("&amp;", "&")
+            }
+        } + frames
+        return references.mapNotNull(base::resolve).filter { target ->
+            target.scheme == "https" && target.hasSameOrigin(origin) &&
+                target.username.isEmpty() && target.password.isEmpty() &&
+                target != base && config.popupPaths.any { it.equals(target.encodedPath, ignoreCase = true) }
+        }.distinct().singleOrNull()
+    }
+
+    internal fun reportDetailResponse(
+        status: Int, delta: Boolean, popup: Boolean, tables: Int = 0, parsedExams: Int = 0,
+    ) {
+        if (!BuildConfig.DEBUG) return
+        val slot = examSlot ?: return
+        reportExamStatistics("EXAM_AVG_RESP slot=${slot.name} httpCode=$status isDelta=$delta hasPopupUrl=$popup " +
+            "tableCount=$tables matchedTable=${tables > 0 && parsedExams > 0} parsedExams=$parsedExams")
+    }
+
+    internal fun reportUnparsedDetail(detail: WebFormsPage) {
+        if (BuildConfig.DEBUG && examSlot != null) reportExamResponseShape(examSlot, detail.html)
     }
 
     private suspend fun resolveMenu(definition: ObsPage, menu: ObsMenuRoute): HtmlResponse {
@@ -162,7 +309,8 @@ class WebFormsPostBackClient internal constructor(
             return MenuTarget.Url(reference)
         }
         postBackTarget.find(reference)?.let {
-            return MenuTarget.PostBack(it.groupValues[1], it.groupValues[2])
+            val action = it.postBack()
+            return MenuTarget.PostBack(action.target, action.argument)
         }
         val url = quotedPage.find(reference)?.groupValues?.get(1) ?: return null
         return MenuTarget.Url(url)
@@ -188,13 +336,39 @@ class WebFormsPostBackClient internal constructor(
         }
     }
 
-    private suspend fun exchange(initial: Request): HtmlResponse {
+    private fun statisticsFormFields(controls: List<Element>, url: HttpUrl): List<Pair<String, String>> {
+        val eventFields = setOf("__EVENTTARGET", "__EVENTARGUMENT", "__ASYNCPOST")
+        val hidden = controls.filter { it.normalName() == "input" }.flatMap(::controlValues)
+            .filterNot { it.first in eventFields }
+        val deduplicated = hidden.groupBy({ it.first }, { it.second }).map { (name, values) ->
+            val candidates = values.filter(String::isNotBlank).distinct()
+            if (candidates.size > 1) throw ObsAccessException(SyncErrorCode.PARSE_FAILED, ObsRequestTrace(url))
+            name to candidates.singleOrNull().orEmpty()
+        }
+        val state = deduplicated.toMap()
+        if (state["__VIEWSTATE"].isNullOrBlank() || state["__EVENTVALIDATION"]?.isBlank() == true) {
+            throw ObsAccessException(SyncErrorCode.PARSE_FAILED, ObsRequestTrace(url))
+        }
+        return deduplicated + controls.filter { it.normalName() == "select" }.flatMap(::controlValues)
+            .filterNot { it.first in state || it.first in eventFields }
+    }
+
+    private suspend fun exchange(
+        initial: Request, documentNavigation: Boolean = false, allowedRedirectPaths: Set<String> = emptySet(),
+        detailRequest: Boolean = false,
+    ): HtmlResponse {
         var request = initial
         repeat(6) {
             if (!origin.hasSameOrigin(request.url)) throw IOException("Invalid OBS destination.")
+            val diagnosticSlot = examSlot.takeIf { BuildConfig.DEBUG }
+            val started = diagnosticSlot?.let { System.nanoTime() }
+            if (diagnosticSlot != null) reportExamStatistics(examRequestLine(profile, diagnosticSlot, request, detailRequest))
             val response = try {
                 fetch(request)
             } catch (failure: IOException) {
+                if (diagnosticSlot != null && started != null) {
+                    reportExamStatistics(examFailureLine(diagnosticSlot, failure, (System.nanoTime() - started) / 1_000_000))
+                }
                 if (failure is ObsAccessException || failure is SessionExpiredException) throw failure
                 throw ObsAccessException(classifySyncError(failure), ObsRequestTrace(request.url), failure)
             }
@@ -209,8 +383,23 @@ class WebFormsPostBackClient internal constructor(
                 val code = (failure as? ObsAccessException)?.code ?: SyncErrorCode.http(response.code)
                 throw ObsAccessException(code, response.trace, failure)
             }
+            if (target.encodedPath.equals(profile.loginUrl.toHttpUrl().encodedPath, ignoreCase = true)) {
+                throw SessionExpiredException(response.trace)
+            }
+            if (detailRequest) reportDetailResponse(response.code, false, true)
+            if (allowedRedirectPaths.isNotEmpty() && allowedRedirectPaths.none { it.equals(target.encodedPath, true) }) {
+                throw ObsAccessException(SyncErrorCode.NETWORK_PROTOCOL, response.trace)
+            }
             request = request.newBuilder().url(target).apply {
-                if (response.code in setOf(301, 302, 303)) get()
+                if (response.code in setOf(301, 302, 303)) {
+                    get()
+                    if (request.header("X-MicrosoftAjax") != null) {
+                        removeHeader("X-MicrosoftAjax")
+                        removeHeader("X-Requested-With")
+                        removeHeader("Accept")
+                    }
+                }
+                if (documentNavigation) header("Referer", response.url.toString())
             }.build()
         }
         throw ObsAccessException(SyncErrorCode.NETWORK_IO, ObsRequestTrace(initial.url, request.url))
@@ -244,7 +433,6 @@ class WebFormsPostBackClient internal constructor(
         val refreshTarget = Regex("""(?:0|1)\s*;\s*url\s*=\s*(.+)""", RegexOption.IGNORE_CASE)
         val wrapperLocation = Regex("""(?:window\.)?location(?:\.href)?\s*=\s*(['"])([^'"\r\n]+)\1\s*;?""")
         val menuFallbackStatuses = setOf(400, 401, 403, 404, 405, 409, 500)
-        val postBackTarget = Regex("""__doPostBack\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)""")
         val quotedPage = Regex("""['"]([^'"\s]+\.aspx(?:\?[^'"]*)?)['"]""", RegexOption.IGNORE_CASE)
     }
 }

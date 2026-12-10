@@ -68,6 +68,29 @@ data class ObesUiState(
     internal val termYear: String? get() = term?.let { AcademicPeriod.parse(it, cached.data.termLabels[it].orEmpty()).academicYear }
 }
 
+internal data class ExamDialogUi(
+    val course: Course,
+    val exam: PublishedExam,
+    val realAccount: Boolean,
+    val sessionExpired: Boolean,
+    val loading: Boolean,
+    val notice: String?,
+    val connectionError: Boolean,
+)
+
+private class ExamSelection(val account: StudyAccount, val courseId: CourseId, val examId: String) {
+    fun matches(state: ObesUiState): Boolean =
+        state.preferences.active == account && state.term == courseId.term &&
+            state.controls.tab == ObesTab.GRADES && !state.controls.simulator
+}
+
+private data class ExamRequest(
+    val selection: ExamSelection,
+    val loading: Boolean = false,
+    val notice: String? = null,
+    val connectionError: Boolean = false,
+)
+
 internal data class NativeLoginTarget(val slot: AccountSlot, val profileId: String)
 
 internal class NativeLoginUi(
@@ -121,6 +144,8 @@ class ObesViewModel @Inject constructor(
     private var quickAccount: StudyAccount.Real? = null
     private var quickAttempt: NativeLoginAttempt? = null
     private var quickJob: Job? = null
+    private val examRequest = MutableStateFlow<ExamRequest?>(null)
+    private var examJob: Job? = null
     private val stored = preferences.data.catch { error ->
         if (error is IOException) emit(LocalPreferences()) else throw error
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -143,7 +168,20 @@ class ObesViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ObesUiState())
 
+    internal val examDialog = combine(state, examRequest) { state, request ->
+        val selection = request?.selection?.takeIf { it.matches(state) } ?: return@combine null
+        val course = state.cached.data.courses.find { it.id == selection.courseId } ?: return@combine null
+        val exam = course.exams.find { it.id == selection.examId } ?: return@combine null
+        ExamDialogUi(course, exam, selection.account is StudyAccount.Real,
+            state.cached.sync.session == SessionStatus.EXPIRED, request.loading, request.notice, request.connectionError)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     init {
+        viewModelScope.launch {
+            state.collect { current ->
+                if (examRequest.value?.selection?.matches(current) == false) closeExam()
+            }
+        }
         viewModelScope.launch {
             available.value = try {
                 profiles.load()
@@ -181,6 +219,7 @@ class ObesViewModel @Inject constructor(
     }
 
     private suspend fun changeWorkspace(slot: AccountSlot, showGrades: Boolean = false) {
+        closeExam()
         clearNativeLogin()
         preferences.update { it.copy(activeSlot = slot, demoProfile = null) }
         val next = stored.filterNotNull().first { it.activeSlot == slot && it.demoProfile == null }
@@ -194,13 +233,77 @@ class ObesViewModel @Inject constructor(
         controls.update { it + (account to transform(it[account] ?: AcademicControls())) }
     }
 
-    fun selectTab(tab: ObesTab) = updateControls { it.copy(tab = tab) }
-    fun selectTerm(term: String) = updateControls { it.copy(term = term) }
-    fun setSimulator(value: Boolean) = updateControls { it.copy(simulator = value) }
+    fun selectTab(tab: ObesTab) {
+        if (tab != ObesTab.GRADES) closeExam()
+        updateControls { it.copy(tab = tab) }
+    }
+    fun selectTerm(term: String) {
+        if (term != state.value.term) closeExam()
+        updateControls { it.copy(term = term) }
+    }
+    fun setSimulator(value: Boolean) {
+        if (value) closeExam()
+        updateControls { it.copy(simulator = value) }
+    }
     fun setBasis(value: CreditBasis) = updateControls { it.copy(basis = value) }
     fun resetPredictions() = updateControls { it.copy(predictions = SimulationState()) }
     fun predict(course: CourseId, prediction: GradePrediction?) =
         updateControls { it.copy(predictions = it.predictions.withPrediction(course, prediction)) }
+
+    internal fun openExam(courseId: CourseId, examId: String, online: Boolean) {
+        val current = state.value
+        val account = current.preferences.active ?: return
+        val selection = ExamSelection(account, courseId, examId)
+        if (!selection.matches(current)) return
+        val exam = current.cached.data.courses.find { it.id == courseId }?.exams?.find { it.id == examId } ?: return
+        closeExam()
+        examRequest.value = ExamRequest(selection)
+        val supportsStatistics = current.profile?.pages?.get("grades")?.examStatistics != null
+        if (exam.classAverage == null && online && supportsStatistics) loadExamAverage(selection, force = false)
+    }
+
+    internal fun refreshExam(online: Boolean) {
+        val request = examRequest.value ?: return
+        if (online && !request.loading) loadExamAverage(request.selection, force = true, retry = request.connectionError)
+    }
+
+    internal fun closeExam() {
+        examJob?.cancel()
+        examJob = null
+        examRequest.value = null
+    }
+
+    private fun loadExamAverage(selection: ExamSelection, force: Boolean, retry: Boolean = false) {
+        val account = selection.account as? StudyAccount.Real ?: return
+        val current = state.value
+        if (!selection.matches(current) || stored.value?.active != account ||
+            current.cached.sync.session == SessionStatus.EXPIRED
+        ) return
+        val profile = current.profiles.find { it.id == account.profileId } ?: return
+        examRequest.value = ExamRequest(selection, loading = true)
+        examJob = viewModelScope.launch {
+            var result = repository.fetchExamAverage(account, profile, selection.courseId, selection.examId, force)
+            if (retry && result is ExamAverageResult.Cooldown && examRequest.value?.selection === selection) {
+                examRequest.value = ExamRequest(selection, loading = true, notice = "Yenileme süresi bekleniyor.")
+                kotlinx.coroutines.delay(result.remainingMillis)
+                result = repository.fetchExamAverage(account, profile, selection.courseId, selection.examId, force)
+            }
+            if (examRequest.value?.selection !== selection || stored.value?.active != account) return@launch
+            val connectionError = (result as? ExamAverageResult.Unavailable)?.code?.isConnectionFailure == true
+            val notice = when (result) {
+                is ExamAverageResult.Cooldown -> "Yenilemek için ${(result.remainingMillis + 999) / 1_000} saniye bekleyin."
+                is ExamAverageResult.Unavailable -> if (connectionError) "Sınıf ortalaması alınamadı (bağlantı hatası)"
+                    else "Sınıf ortalaması şu anda alınamadı."
+                ExamAverageResult.InProgress -> "Notlar güncelleniyor. Biraz sonra tekrar deneyin."
+                ExamAverageResult.SessionExpired -> "OBS oturumunuzun süresi doldu."
+                ExamAverageResult.NotFound -> if (force && examDialog.value?.exam?.classAverage != null) {
+                    "OBS’de yeni sınıf ortalaması bulunamadı."
+                } else null
+                ExamAverageResult.Cached, ExamAverageResult.Updated -> null
+            }
+            examRequest.value = ExamRequest(selection, notice = notice, connectionError = connectionError)
+        }
+    }
 
     fun openBrowser(slot: AccountSlot = state.value.preferences.activeSlot) {
         if (!busy.value && currentLoginProfile(slot) != null) {
@@ -210,7 +313,10 @@ class ObesViewModel @Inject constructor(
     }
 
     fun openLogin() {
-        if (!busy.value) messages.tryEmit(ObesEvent.ShowLogin)
+        if (!busy.value) {
+            closeExam()
+            messages.tryEmit(ObesEvent.ShowLogin)
+        }
     }
 
     fun returnToCache() {
@@ -333,6 +439,7 @@ class ObesViewModel @Inject constructor(
         }
 
     fun enterDemo() = perform("Demo verisi açılamadı.") {
+        closeExam()
         val profile = state.value.loginProfile ?: return@perform
         val demo = repository.enableDemo(profile)
         preferences.update { it.copy(demoProfile = demo.profileId) }
@@ -340,6 +447,7 @@ class ObesViewModel @Inject constructor(
     }
 
     fun exitDemo() = perform("Demo modu kapatılamadı.") {
+        closeExam()
         val real = state.value.preferences.real
         preferences.update { it.copy(demoProfile = null) }
         messages.emit(if (real == null) ObesEvent.ShowLogin else ObesEvent.ShowHome)
@@ -576,6 +684,7 @@ class ObesViewModel @Inject constructor(
     fun signOut() = perform("Oturum kapatılamadı.") {
         val real = stored.value?.active as? StudyAccount.Real ?: return@perform
         val profile = state.value.profiles.find { it.id == real.profileId } ?: return@perform
+        closeExam()
         credentialStore.clearFor(real)
         cookies.open(profile, real.localId).clearSession()
         preferences.update { it.withAccount(real.slot, null).copy(demoProfile = null) }
@@ -591,6 +700,7 @@ class ObesViewModel @Inject constructor(
 
     fun clearCache() = perform("Önbellek temizlenemedi.") {
         val scope = state.value.preferences.active ?: return@perform
+        closeExam()
         repository.clearCache(scope)
         resetPredictions()
         messages.emit(ObesEvent.Message("Seçili hesabın önbelleği temizlendi."))

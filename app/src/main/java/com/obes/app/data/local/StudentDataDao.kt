@@ -19,6 +19,24 @@ interface StudentDataDao {
     @Query("SELECT * FROM student_accounts WHERE id = :accountId")
     suspend fun readAccount(accountId: String): StudentAccountEntity?
 
+    @Query("""
+        SELECT * FROM enrollments
+        WHERE accountId = :accountId AND termKey = :term AND courseCode = :courseCode
+    """)
+    suspend fun readExamEnrollments(accountId: String, term: String, courseCode: String): List<EnrollmentEntity>
+
+    @Query("SELECT * FROM exams WHERE enrollmentId = :enrollmentId AND examId = :examId")
+    suspend fun readExam(enrollmentId: String, examId: String): ExamEntity?
+
+    @Query("UPDATE exams SET classAverage = :classAverage WHERE enrollmentId = :enrollmentId AND examId = :examId")
+    suspend fun updateExamAverage(enrollmentId: String, examId: String, classAverage: Double): Int
+
+    @Query("""
+        UPDATE exams SET hasDetail = 1, postBackTarget = :target, postBackArgument = :argument
+        WHERE enrollmentId = :enrollmentId AND examId IN (:exams)
+    """)
+    suspend fun updateExamPostBack(enrollmentId: String, exams: List<String>, target: String, argument: String)
+
     @Query(
         """
         SELECT e.termKey, e.courseCode, e.courseName, e.section, e.localCredits, e.ectsCredits,
@@ -86,6 +104,7 @@ interface StudentDataDao {
     @Upsert suspend fun upsertAccount(account: StudentAccountEntity)
     @Upsert suspend fun upsertEnrollments(enrollments: List<EnrollmentEntity>)
     @Upsert suspend fun upsertGrades(grades: List<GradeEntity>)
+    @Upsert suspend fun upsertExams(exams: List<ExamEntity>)
     @Upsert suspend fun upsertSchedule(slots: List<ScheduleSlotEntity>)
     @Upsert suspend fun upsertAttendance(attendance: List<AttendanceEntity>)
 }

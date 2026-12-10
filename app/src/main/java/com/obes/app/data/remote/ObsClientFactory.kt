@@ -9,6 +9,7 @@ import com.obes.app.domain.profile.UniversityProfile
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -16,6 +17,13 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.Request
+import okhttp3.Protocol
+import okhttp3.ConnectionPool
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody
+import okio.BufferedSink
+import com.obes.app.domain.academic.AccountSlot
 
 @Singleton
 class ObsClientFactory @Inject constructor(
@@ -30,13 +38,25 @@ class ObsClientFactory @Inject constructor(
         return authenticated(profile, jar)
     }
 
-    internal fun authenticated(profile: UniversityProfile, jar: PersistentCookieJar): WebFormsPostBackClient {
-        val client = http.newBuilder().cookieJar(jar)
+    internal fun createExamStatistics(profile: UniversityProfile, accountId: String): WebFormsPostBackClient {
+        val jar = cookies.open(profile, accountId)
+        val transport = examStatisticsTransport(authenticatedTransport(profile, jar, http))
+        return WebFormsPostBackClient(profile, transport, examSlot = AccountSlot.forAccountId(accountId))
+    }
+
+    internal fun authenticated(
+        profile: UniversityProfile, jar: PersistentCookieJar, transport: OkHttpClient = http,
+    ): WebFormsPostBackClient {
+        return WebFormsPostBackClient(profile, authenticatedTransport(profile, jar, transport))
+    }
+
+    private fun authenticatedTransport(
+        profile: UniversityProfile, jar: PersistentCookieJar, transport: OkHttpClient,
+    ): OkHttpClient =
+        transport.newBuilder().cookieJar(jar)
             .addInterceptor(ObsBrowserHeaders(profile, jar) { defaultAgent })
             .addInterceptor(SessionExpiryInterceptor(profile))
             .build()
-        return WebFormsPostBackClient(profile, client)
-    }
 
     internal fun nativeLogin(profile: UniversityProfile, jar: PersistentCookieJar): NativeLoginTransport {
         val agent = defaultAgent
@@ -46,6 +66,37 @@ class ObsClientFactory @Inject constructor(
         }.build()
         return NativeLoginTransport(client, agent)
     }
+}
+
+internal fun examStatisticsTransport(client: OkHttpClient): OkHttpClient =
+    client.newBuilder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+        .retryOnConnectionFailure(true)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val builder = request.newBuilder().header("Connection", "close")
+            val body = request.body
+            if (request.method == "POST" && body is FormBody) {
+                val origin = request.url.newBuilder().encodedPath("/").query(null).fragment(null).build()
+                val form = ExamStatisticsForm(body)
+                builder.header("Origin", origin.toString().removeSuffix("/"))
+                    .header("Content-Type", form.contentType().toString())
+                    .post(form)
+            }
+            chain.proceed(builder.build())
+        }
+        .build()
+
+private class ExamStatisticsForm(private val form: FormBody) : RequestBody() {
+    override fun contentType() = "application/x-www-form-urlencoded; charset=UTF-8".toMediaType()
+    override fun contentLength() = form.contentLength()
+    override fun writeTo(sink: BufferedSink) = form.writeTo(sink)
+    // A failed POST is replayed by the statistics flow only after reopening the form.
+    override fun isOneShot() = true
 }
 
 internal class ObsBrowserHeaders(
@@ -67,7 +118,8 @@ internal class ObsBrowserHeaders(
                 throw ObsAccessException(SyncErrorCode.COOKIE_MISSING, ObsRequestTrace(request.url))
             }
         }
-        return chain.proceed(browserRequest(request, cookies.userAgent() ?: defaultAgent(), referer?.toString()))
+        return chain.proceed(browserRequest(request, cookies.userAgent() ?: defaultAgent(),
+            request.header("Referer") ?: referer?.toString()))
     }
 }
 
