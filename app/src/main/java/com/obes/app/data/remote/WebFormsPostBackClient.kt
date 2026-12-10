@@ -112,6 +112,7 @@ class WebFormsPostBackClient internal constructor(
         eventArgument: String = "",
         fieldOverrides: Map<String, String> = emptyMap(),
         usePageReferer: Boolean = false,
+        useObservedAjax: Boolean = false,
     ): WebFormsPage {
         require(fieldOverrides.keys.none { it.startsWith("__") }) {
             "WebForms state fields come from the current page."
@@ -135,7 +136,7 @@ class WebFormsPostBackClient internal constructor(
             "__EVENTARGUMENT" to eventArgument,
         )
         val popupPaths = page.definition.examStatistics?.popupPaths.orEmpty()
-        val async = page.definition.examStatistics?.let { webFormsAsyncPostBack(form, eventTarget) }
+        val async = if (useObservedAjax || page.definition.examStatistics != null) webFormsAsyncPostBack(form, eventTarget) else null
         val asyncFields = if (async == null) emptyMap() else
             mapOf(async.manager to "${async.panel}|$eventTarget", "__ASYNCPOST" to "true")
         val request = Request.Builder().url(destination).post(webFormsBody(fields, overrides + asyncFields))
@@ -178,6 +179,21 @@ class WebFormsPostBackClient internal constructor(
     internal suspend fun openDetail(page: WebFormsPage, action: WebFormsAction): WebFormsPage = when (action) {
         is WebFormsAction.PostBack -> postBack(page, action.target, action.argument, usePageReferer = true)
         is WebFormsAction.Url -> openDocument(page.definition, page.url, page.url.resolveObsUrl(action.reference))
+    }
+
+    internal suspend fun openAnnouncementPage(definition: ObsPage, reference: String, parent: WebFormsPage? = null): WebFormsPage {
+        val base = parent?.url ?: origin
+        val target = base.resolveObsUrl(reference)
+        val request = Request.Builder().url(target)
+        parent?.let { request.header("Referer", base.toString()) }
+        val result = exchange(request.build(), documentNavigation = true)
+        if (isObsLoginDocument(profile, Jsoup.parse(result.html))) throw SessionExpiredException(result.trace)
+        return WebFormsPage(result.html, result.url, definition, result.code)
+    }
+
+    internal suspend fun followAnnouncement(page: WebFormsPage, action: WebFormsAction): WebFormsPage = when (action) {
+        is WebFormsAction.Url -> openAnnouncementPage(page.definition, action.reference, page)
+        is WebFormsAction.PostBack -> postBack(page, action.target, action.argument, usePageReferer = true, useObservedAjax = true)
     }
 
     private suspend fun openDocument(
@@ -233,7 +249,14 @@ class WebFormsPostBackClient internal constructor(
         if (BuildConfig.DEBUG && examSlot != null) reportExamResponseShape(examSlot, detail.html)
     }
 
-    private suspend fun resolveMenu(definition: ObsPage, menu: ObsMenuRoute): HtmlResponse {
+    internal suspend fun openTranscript(): ByteArray {
+        val definition = profile.pages["transcript"] ?: throw ObsAccessException(SyncErrorCode.PARSE_FAILED)
+        val menu = definition.menu ?: throw ObsAccessException(SyncErrorCode.PARSE_FAILED)
+        val page = resolveMenu(definition, menu, readPdf = true)
+        return page.pdf ?: throw ObsAccessException(SyncErrorCode.PARSE_FAILED, page.trace)
+    }
+
+    private suspend fun resolveMenu(definition: ObsPage, menu: ObsMenuRoute, readPdf: Boolean = false): HtmlResponse {
         val url = profile.resolvePath(menu.shellPath).toHttpUrl()
         val shell = get(url)
         val document = Jsoup.parse(shell.html)
@@ -246,7 +269,7 @@ class WebFormsPostBackClient internal constructor(
             ?: throw menuFailure(shell)
 
         var page = when (destination) {
-            is MenuTarget.Url -> get(resolveMenuUrl(shell, destination.reference))
+            is MenuTarget.Url -> get(resolveMenuUrl(shell, destination.reference), readPdf)
             is MenuTarget.PostBack -> {
                 if (menu.formSelectors.isEmpty()) {
                     throw menuFailure(shell)
@@ -259,8 +282,9 @@ class WebFormsPostBackClient internal constructor(
 
         val visited = hashSetOf(page.url)
         repeat(4) { hop ->
+            if (page.pdf != null) return page
             val content = Jsoup.parse(page.html)
-            if ((definition.hasContentSignature || menu.iframeSelector == null || hop > 0) &&
+            if (!readPdf && (definition.hasContentSignature || menu.iframeSelector == null || hop > 0) &&
                 page.matches(definition, content)
             ) return page
             val frame = menu.iframeSelector?.let(content::select)?.firstNotNullOfOrNull { element ->
@@ -270,7 +294,7 @@ class WebFormsPostBackClient internal constructor(
             val reference = frame ?: content.wrapperRedirect() ?: throw menuFailure(page)
             val next = resolveMenuUrl(page, reference)
             if (hop == 3 || !visited.add(next)) throw menuFailure(page, next)
-            page = get(next)
+            page = get(next, readPdf)
         }
         error("Unreachable OBS wrapper limit.")
     }
@@ -316,7 +340,8 @@ class WebFormsPostBackClient internal constructor(
         return MenuTarget.Url(url)
     }
 
-    private suspend fun get(url: HttpUrl) = exchange(Request.Builder().url(url).build())
+    private suspend fun get(url: HttpUrl, readPdf: Boolean = false) =
+        exchange(Request.Builder().url(url).build(), readPdf = readPdf)
 
     private fun controlValues(field: Element): List<Pair<String, String>> {
         val name = field.attr("name")
@@ -355,7 +380,7 @@ class WebFormsPostBackClient internal constructor(
 
     private suspend fun exchange(
         initial: Request, documentNavigation: Boolean = false, allowedRedirectPaths: Set<String> = emptySet(),
-        detailRequest: Boolean = false,
+        detailRequest: Boolean = false, readPdf: Boolean = false,
     ): HtmlResponse {
         var request = initial
         repeat(6) {
@@ -364,7 +389,7 @@ class WebFormsPostBackClient internal constructor(
             val started = diagnosticSlot?.let { System.nanoTime() }
             if (diagnosticSlot != null) reportExamStatistics(examRequestLine(profile, diagnosticSlot, request, detailRequest))
             val response = try {
-                fetch(request)
+                fetch(request, readPdf)
             } catch (failure: IOException) {
                 if (diagnosticSlot != null && started != null) {
                     reportExamStatistics(examFailureLine(diagnosticSlot, failure, (System.nanoTime() - started) / 1_000_000))
@@ -405,12 +430,20 @@ class WebFormsPostBackClient internal constructor(
         throw ObsAccessException(SyncErrorCode.NETWORK_IO, ObsRequestTrace(initial.url, request.url))
     }
 
-    private suspend fun fetch(request: Request): HtmlResponse = calls.readResponse(request) {
+    private suspend fun fetch(request: Request, readPdf: Boolean): HtmlResponse = calls.readResponse(request) {
+        val body = it.body?.takeIf { _ -> it.isSuccessful }
+        val pdf = if (readPdf && body != null && body.source().rangeEquals(0, pdfHeader)) {
+            if (body.source().request(maxTranscriptBytes + 1)) {
+                throw ObsAccessException(SyncErrorCode.PARSE_FAILED, ObsRequestTrace(it.request.url, status = it.code))
+            }
+            body.bytes()
+        } else null
         HtmlResponse(
             code = it.code,
             location = it.header("Location"),
             url = it.request.url,
-            html = if (it.isSuccessful) it.body?.string().orEmpty() else "",
+            html = if (pdf == null) body?.string().orEmpty() else "",
+            pdf = pdf,
         )
     }
 
@@ -419,6 +452,7 @@ class WebFormsPostBackClient internal constructor(
         val location: String?,
         val url: HttpUrl,
         val html: String,
+        val pdf: ByteArray? = null,
     ) {
         val trace: ObsRequestTrace
             get() = ObsRequestTrace(url, location?.let(url::resolve), code)
@@ -430,6 +464,8 @@ class WebFormsPostBackClient internal constructor(
     }
 
     private companion object {
+        val pdfHeader = okio.ByteString.of(0x25, 0x50, 0x44, 0x46, 0x2d)
+        const val maxTranscriptBytes = 4L * 1024 * 1024
         val refreshTarget = Regex("""(?:0|1)\s*;\s*url\s*=\s*(.+)""", RegexOption.IGNORE_CASE)
         val wrapperLocation = Regex("""(?:window\.)?location(?:\.href)?\s*=\s*(['"])([^'"\r\n]+)\1\s*;?""")
         val menuFallbackStatuses = setOf(400, 401, 403, 404, 405, 409, 500)

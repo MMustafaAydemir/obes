@@ -21,6 +21,7 @@ data class UniversityProfile(
     val requiredSessionCookies: Set<String> = emptySet(),
     val diagnosticPaths: Set<String> = emptySet(),
     val nativeLogin: NativeLoginForm? = null,
+    val announcements: ObsAnnouncements? = null,
 ) {
     init {
         val base = URI.create(baseUrl)
@@ -50,6 +51,38 @@ data class UniversityProfile(
 }
 
 @Serializable
+data class ObsAnnouncements(
+    val shellPath: String,
+    val menuSelector: String,
+    val frameSelector: String,
+    val selectors: Map<String, String>,
+    val candidatePaths: List<String> = emptyList(),
+    val menuAttributes: List<String> = listOf("href", "onclick", "data-url"),
+    val actionAttributes: List<String> = listOf("href", "onclick", "data-url"),
+    val itemIdAttributes: List<String> = listOf("data-announcement-id", "data-id"),
+    val stableDetailQueryKeys: Set<String> = emptySet(),
+    val privateQueryKeys: Set<String> = setOf("gkm", "token", "sessionid", "__viewstate"),
+    val datePatterns: List<String>,
+    val zoneId: String,
+    val emptyNoticePattern: String? = null,
+    val categoryLabels: Map<String, String> = emptyMap(),
+    val menuUrlFunctions: Set<String> = emptySet(),
+) {
+    init {
+        rootRelativePath(shellPath)
+        candidatePaths.forEach(::rootRelativePath)
+        require(menuSelector.isNotBlank() && frameSelector.isNotBlank() && datePatterns.isNotEmpty())
+        require(listOf("list", "row", "title", "detail", "form", "fields").all { !selectors[it].isNullOrBlank() })
+        java.time.ZoneId.of(zoneId)
+        datePatterns.forEach { java.time.format.DateTimeFormatter.ofPattern(it) }
+        emptyNoticePattern?.let(::Regex)
+        require(categoryLabels.keys.all { it in setOf("general", "faculty", "department") })
+        categoryLabels.values.forEach(::Regex)
+        require(menuUrlFunctions.all { it.matches(Regex("[A-Za-z_][A-Za-z0-9_.]*")) })
+    }
+}
+
+@Serializable
 data class NativeLoginForm(
     val formSelector: String,
     val hiddenFieldsSelector: String,
@@ -75,6 +108,7 @@ data class ObsPage(
     val selectors: Map<String, String> = emptyMap(),
     val menu: ObsMenuRoute? = null,
     val examStatistics: ObsExamStatistics? = null,
+    val agnoRowsOldestFirst: Boolean? = null,
 ) {
     init {
         require(path != null || menu != null) { "Provide a direct path or a menu route." }

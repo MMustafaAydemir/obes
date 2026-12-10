@@ -44,6 +44,11 @@ class ObsClientFactory @Inject constructor(
         return WebFormsPostBackClient(profile, transport, examSlot = AccountSlot.forAccountId(accountId))
     }
 
+    internal fun createAnnouncements(profile: UniversityProfile, accountId: String): WebFormsPostBackClient {
+        val jar = cookies.open(profile, accountId)
+        return WebFormsPostBackClient(profile, examStatisticsTransport(authenticatedTransport(profile, jar, http)))
+    }
+
     internal fun authenticated(
         profile: UniversityProfile, jar: PersistentCookieJar, transport: OkHttpClient = http,
     ): WebFormsPostBackClient {

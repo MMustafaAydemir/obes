@@ -23,6 +23,7 @@ data class StudentAccountEntity(
     val officialSummaryUpdatedAt: Long? = null,
     val gradeFingerprint: String? = null,
     val localAveragesJson: String? = null,
+    val lastAnnouncementsSyncAt: Long? = null,
 )
 
 @Entity(
@@ -37,7 +38,12 @@ data class StudentAccountEntity(
         ),
     ],
 )
-data class AcademicTermEntity(val accountId: String, val termKey: String, val label: String)
+data class AcademicTermEntity(
+    val accountId: String,
+    val termKey: String,
+    val label: String,
+    val officialDno: Double? = null,
+)
 
 @Entity(
     tableName = "enrollments",

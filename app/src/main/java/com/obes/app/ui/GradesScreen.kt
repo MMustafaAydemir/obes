@@ -66,10 +66,13 @@ fun GradesScreen(state: ObesUiState, viewModel: ObesViewModel) {
         item {
             Panel {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Metric("Dönem Ortalaması", averages.terms[state.term].formatted(), Modifier.weight(1f))
-                    Metric("Yıl Ortalaması", averages.years[state.termYear].formatted(), Modifier.weight(1f), state.termYear)
+                    Metric("Dönem Ortalaması", state.termAverage(state.term).formatted(), Modifier.weight(1f),
+                        state.termAverageSource(state.term))
+                    val year = state.termYear
+                    val yearSource = if (year != null && year == state.officialAgnoAcademicYear) "$year · Resmî OBS" else year
+                    Metric("Yıl Ortalaması", state.yearAverage(year).formatted(), Modifier.weight(1f), yearSource)
                 }
-                Metric("Genel Ortalama (AGNO)", averages.overall.formatted())
+                Metric(if (state.usesOfficialAgno) "Resmî OBS AGNO" else "Genel Ortalama (AGNO)", state.displayAgno.formatted())
                 if (controls.simulator) {
                     val projected = if (simulation != null && simulation.predictions.isNotEmpty()) {
                         simulation.projected.overall.value
@@ -223,7 +226,7 @@ private fun PublishedExam.comparison(): String? {
 }
 
 @Composable
-private fun rememberOnline(): Boolean {
+internal fun rememberOnline(): Boolean {
     val context = LocalContext.current
     val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) }
     fun onlineNow() = manager?.getNetworkCapabilities(manager.activeNetwork)

@@ -15,6 +15,28 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class AcademicSyncRepositoryTest {
+    @Test
+    fun `announcements failure leaves already committed academic data and cached notices available`() = runTest {
+        val cached = Announcement("fixture", "Sentetik duyuru", content = "Sentetik ayrıntı", isRead = true)
+        cache.writeAnnouncements(real, listOf(cached), 7L)
+        val messages = mutableListOf<AnnouncementDiagnostic>()
+        val announcements = object : AnnouncementSource {
+            override suspend fun fetch(account: StudyAccount.Real, profile: com.obes.app.domain.profile.UniversityProfile): List<Announcement> {
+                assertEquals(realSnapshot, cache.observe(real).first().data)
+                throw IOException("Synthetic connection failure")
+            }
+
+            override suspend fun detail(account: StudyAccount.Real, profile: com.obes.app.domain.profile.UniversityProfile, announcement: Announcement) =
+                error("Unexpected detail call")
+        }
+        val repository = AcademicSyncRepository(cache, ObsAcademicSource { _, _ -> realSnapshot },
+            DemoAcademicSource { realSnapshot }, announcements = announcements, reportAnnouncements = messages::add) { time }
+        assertInstanceOf(SyncResult.Updated::class.java, repository.refresh(real, profile))
+        assertEquals(AnnouncementFeed(listOf(cached), 7L), repository.observe(real).first().announcements)
+        assertEquals(2, messages.size)
+        assertInstanceOf(AnnouncementDiagnostic.Failed::class.java, messages.last())
+    }
+
     private val profile = samsunProfile()
     private val real = StudyAccount.Real(profile.id, "private-account")
     private val course = Course(CourseId("20261", "DEMO101", "1"), "Course", 3.0, grade = PublishedGrade(letter = "BB"))
@@ -210,6 +232,11 @@ class AcademicSyncRepositoryTest {
         private fun row(account: StudyAccount) = state.getOrPut(account) { MutableStateFlow(CachedAcademics()) }
         override fun observe(account: StudyAccount) = row(account)
         override suspend fun status(account: StudyAccount) = row(account).value.sync
+        override suspend fun writeAnnouncements(account: StudyAccount, items: List<Announcement>, syncedAt: Long, emptyNotice: Regex?): Set<String> {
+            val cell = row(account)
+            cell.value = cell.value.copy(announcements = AnnouncementFeed(items, syncedAt))
+            return items.mapTo(hashSetOf(), Announcement::externalKey)
+        }
         override suspend fun readExam(account: StudyAccount.Real, course: CourseId, examId: String): PublishedExam? =
             row(account).value.data.courses.find { it.id == course }?.exams?.find { it.id == examId }
 
@@ -243,7 +270,7 @@ class AcademicSyncRepositoryTest {
             val cell = row(account)
             val changes = GradeDiff.compare(cell.value.data.courses, snapshot.courses)
             val status = if (account is StudyAccount.Real) SessionStatus.ACTIVE else cell.value.sync.session
-            cell.value = CachedAcademics(snapshot, cell.value.sync.copy(lastSuccessAt = now, session = status))
+            cell.value = cell.value.copy(data = snapshot, sync = cell.value.sync.copy(lastSuccessAt = now, session = status))
             return changes
         }
     }

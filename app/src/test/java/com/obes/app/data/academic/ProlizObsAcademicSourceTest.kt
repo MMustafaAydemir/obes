@@ -269,12 +269,15 @@ class ProlizObsAcademicSourceTest {
     }
 
     @Test
-    fun `full sync requests only grades schedule and attendance including postbacks`() = runTest {
+    fun `full sync reads grades schedule attendance and official AGNO through the student menu`() = runTest {
         val profile = samsunProfile()
         val account = StudyAccount.Real(profile.id, "local")
         val grades = "/oibs/std/not_listesi_op.aspx"
         val attendance = "/oibs/std/ders_yoklama_durum.aspx"
         val schedule = "/oibs/std/std_time_table.aspx"
+        val shell = "/oibs/std/index.aspx"
+        val wrapper = "/oibs/start.aspx"
+        val average = "/oibs/std/ogrenci_donem_ortalamalari.aspx"
         val posted = mutableListOf<Pair<String, String>>()
         val requested = mutableListOf<String>()
         val names = mapOf(grades to "not_listesi", attendance to "devamsizlik", schedule to "ders_programi")
@@ -282,6 +285,18 @@ class ProlizObsAcademicSourceTest {
         OfflineHttp { request ->
             val path = request.url.encodedPath
             requested += path
+            when (path) {
+                shell -> return@OfflineHttp request.response("""<a href="#" onclick="menu_close('/oibs/start.aspx?gkm=synthetic')">Dönem Ortalamaları</a>""")
+                wrapper -> {
+                    assertEquals("synthetic", request.url.queryParameter("gkm"))
+                    return@OfflineHttp request.response("""<iframe src="$average"></iframe>""")
+                }
+                average -> return@OfflineHttp request.response("""
+                    <table id="grdOrtalamasi"><tr><th>Dönem</th><th>Dönem Ortalaması</th><th>Genel Ortalama</th></tr>
+                    <tr><td>2025-2026 Bahar</td><td>3,70</td><td>3,42</td></tr>
+                    <tr><td>2025-2026 Güz</td><td>3,10</td><td>3,10</td></tr></table>
+                """.trimIndent())
+            }
             check(path in names) { "Unexpected academic request: $path" }
             val form = request.body as? FormBody
             val fields = if (form == null) emptyMap() else
@@ -315,15 +330,21 @@ class ProlizObsAcademicSourceTest {
             val http = WebFormsPostBackClient(profile, fake.client)
             val factory = mockk<ObsClientFactory>()
             every { factory.create(profile, account.localId) } returns http
-            val result = ProlizObsAcademicSource(factory).fetch(account, profile)
+            io.mockk.mockkStatic("com.obes.app.data.remote.SyncDiagnosticLogKt")
+            val result = try {
+                every { com.obes.app.data.remote.reportSyncDiagnostic(any()) } returns Unit
+                ProlizObsAcademicSource(factory).fetch(account, profile)
+            } finally {
+                io.mockk.unmockkStatic("com.obes.app.data.remote.SyncDiagnosticLogKt")
+            }
+            assertEquals(3.42, result.officialAgno)
             assertEquals(setOf("20261", "20252"), result.termLabels.keys)
             assertEquals(24, result.schedule.size)
             assertEquals(8, result.courses.count { it.id.term == "20252" })
             assertEquals(32, result.attendance.size)
             assertTrue(result.courses.all { it.localCredits != null })
         }
-        assertEquals(setOf(grades, attendance, schedule), requested.toSet())
-        assertTrue(requested.none { it.endsWith("/ogrenci_donem_ortalamalari.aspx") })
+        assertEquals(setOf(grades, attendance, schedule, shell, wrapper, average), requested.toSet())
         assertEquals(2, posted.count { it == ("cmbDonemler" to "20252") })
         assertEquals(2, posted.count { it.second == "2" })
     }

@@ -5,9 +5,12 @@ import com.obes.app.data.proliz.*
 import com.obes.app.data.remote.ObsClientFactory
 import com.obes.app.data.remote.ObsAccessException
 import com.obes.app.data.remote.ObsRequestTrace
+import com.obes.app.data.remote.SessionExpiredException
+import com.obes.app.data.remote.SyncDiagnostic
 import com.obes.app.data.remote.WebFormsPage
 import com.obes.app.data.remote.WebFormsPostBackClient
 import com.obes.app.data.remote.examTransportException
+import com.obes.app.data.remote.reportSyncDiagnostic
 import com.obes.app.domain.academic.*
 import com.obes.app.domain.profile.UniversityProfile
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -19,8 +22,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import org.jsoup.select.Selector
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
-internal class ProlizObsAcademicSource @Inject constructor(private val clients: ObsClientFactory) : ObsAcademicSource {
+internal class ProlizObsAcademicSource @Inject constructor(
+    private val clients: ObsClientFactory,
+    @ApplicationContext private val context: Context? = null,
+) : ObsAcademicSource {
     override suspend fun fetch(account: StudyAccount.Real, profile: UniversityProfile): AcademicSnapshot =
         withContext(Dispatchers.IO) {
             val client = clients.create(profile, account.localId)
@@ -44,8 +51,55 @@ internal class ProlizObsAcademicSource @Inject constructor(private val clients: 
             val schedule = client.open("schedule").parse {
                 ScheduleParser(profile.pages.getValue("schedule")).parse(html)
             }
-            assembleSnapshot(grades, schedule, attendance)
+            val snapshot = assembleSnapshot(grades, schedule, attendance)
+            val gradedTerms = snapshot.courses.asSequence()
+                .filter { profile.grading.points(it.grade?.letter) != null }.map { it.id.term }.toSet()
+            snapshot.copy(
+                officialAgno = client.readOfficialAgno(account, profile),
+                officialTermAverages = client.readOfficialTermAverages(account, profile, snapshot.termLabels.filterKeys {
+                    it in gradedTerms
+                }),
+            )
         }
+
+    private suspend fun WebFormsPostBackClient.readOfficialTermAverages(
+        account: StudyAccount.Real, profile: UniversityProfile, terms: Map<String, String>,
+    ): Map<String, Double> {
+        val app = context ?: return emptyMap()
+        if (terms.isEmpty() || "transcript" !in profile.pages || !supportsTranscriptText()) return emptyMap()
+        val values = try {
+            parseTranscriptTermAverages(transcriptText(app, openTranscript()), terms)
+        } catch (expired: SessionExpiredException) {
+            throw expired
+        } catch (failure: IOException) {
+            reportSyncDiagnostic(SyncDiagnostic(
+                SyncErrorCode.OFFICIAL_DNO_REQUEST_FAILED, failure.javaClass.simpleName, null, null, null, account.slot,
+            ))
+            return emptyMap()
+        }
+        val code = if (values.isEmpty()) SyncErrorCode.OFFICIAL_DNO_NOT_FOUND else SyncErrorCode.OFFICIAL_DNO_UPDATED
+        reportSyncDiagnostic(SyncDiagnostic(code, "-", null, null, null, account.slot))
+        return values
+    }
+
+    private suspend fun WebFormsPostBackClient.readOfficialAgno(
+        account: StudyAccount.Real, profile: UniversityProfile,
+    ): Double? {
+        if ("officialAgno" !in profile.pages) return null
+        val value = try {
+            open("officialAgno").parse { parseOfficialAgno(html, definition) }
+        } catch (expired: SessionExpiredException) {
+            throw expired
+        } catch (failure: IOException) {
+            reportSyncDiagnostic(SyncDiagnostic(
+                SyncErrorCode.OFFICIAL_AGNO_REQUEST_FAILED, failure.javaClass.simpleName, null, null, null, account.slot,
+            ))
+            return null
+        }
+        val code = if (value != null) SyncErrorCode.OFFICIAL_AGNO_UPDATED else SyncErrorCode.OFFICIAL_AGNO_NOT_FOUND
+        reportSyncDiagnostic(SyncDiagnostic(code, "-", null, null, null, account.slot))
+        return value
+    }
 
     override suspend fun fetchGrades(account: StudyAccount.Real, profile: UniversityProfile): AcademicSnapshot =
         withContext(Dispatchers.IO) {
@@ -145,6 +199,15 @@ internal class BundledDemoAcademicSource @Inject constructor(
         return withContext(Dispatchers.IO) { readDemoSnapshot(fixtureProfile) { name ->
             assets.open("demo/$name.html").bufferedReader().use { it.readText() }
         } }
+    }
+
+    override suspend fun loadAnnouncements(profile: UniversityProfile): List<Announcement> {
+        val fixtureProfile = profiles.load().first { it.id == "samsun-universitesi" }
+        val config = checkNotNull(fixtureProfile.announcements)
+        return withContext(Dispatchers.IO) {
+            val html = assets.open("demo/duyurular.html").bufferedReader().use { it.readText() }
+            AnnouncementParser(config).parse(html, fixtureProfile.baseUrl.toHttpUrl()).items.map { it.value }
+        }
     }
 }
 

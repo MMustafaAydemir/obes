@@ -7,6 +7,8 @@ import com.obes.app.data.remote.SyncDiagnostic
 import com.obes.app.data.remote.diagnoseExamStatistics
 import com.obes.app.domain.academic.AcademicRepository
 import com.obes.app.domain.academic.AcademicSnapshot
+import com.obes.app.domain.academic.Announcement
+import com.obes.app.data.proliz.AnnouncementText
 import com.obes.app.domain.academic.CachedAcademics
 import com.obes.app.domain.academic.GradeChange
 import com.obes.app.domain.academic.CourseId
@@ -38,6 +40,10 @@ internal interface AcademicCache {
     suspend fun readExam(account: StudyAccount.Real, course: CourseId, examId: String): PublishedExam?
     suspend fun writeExamAverage(account: StudyAccount.Real, course: CourseId, examId: String, average: Double): Boolean
     suspend fun writeExamPostBack(account: StudyAccount.Real, course: CourseId, exams: List<String>, postBack: ExamPostBack) = Unit
+    suspend fun writeAnnouncements(account: StudyAccount, items: List<Announcement>, syncedAt: Long, emptyNotice: Regex? = null): Set<String> = emptySet()
+    suspend fun readAnnouncement(account: StudyAccount, externalKey: String): Announcement? = null
+    suspend fun markAnnouncementRead(account: StudyAccount, externalKey: String) = Unit
+    suspend fun writeAnnouncementDetail(account: StudyAccount, externalKey: String, detail: AnnouncementText): Boolean = false
 }
 
 internal sealed interface ExamAverageLookup {
@@ -58,6 +64,7 @@ internal fun interface ObsAcademicSource {
 
 internal fun interface DemoAcademicSource {
     suspend fun load(profile: UniversityProfile): AcademicSnapshot
+    suspend fun loadAnnouncements(profile: UniversityProfile): List<Announcement> = emptyList()
 }
 
 internal class AcademicSyncRepository(
@@ -65,6 +72,8 @@ internal class AcademicSyncRepository(
     private val remote: ObsAcademicSource,
     private val demo: DemoAcademicSource,
     private val report: (SyncDiagnostic) -> Unit = {},
+    private val announcements: AnnouncementSource? = null,
+    private val reportAnnouncements: (AnnouncementDiagnostic) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
 ) : AcademicRepository {
     private val active = ConcurrentHashMap<StudyAccount, Mutex>()
@@ -75,6 +84,8 @@ internal class AcademicSyncRepository(
         val account = StudyAccount.Demo(profile.id)
         active.computeIfAbsent(account) { Mutex() }.withLock {
             cache.commit(account, demo.load(profile), now(), profile.grading)
+            val items = demo.loadAnnouncements(profile)
+            if (items.isNotEmpty()) cache.writeAnnouncements(account, items, now())
         }
         return account
     }
@@ -93,6 +104,73 @@ internal class AcademicSyncRepository(
 
     override suspend fun clearCache(account: StudyAccount) {
         active.computeIfAbsent(account) { Mutex() }.withLock { cache.clear(account) }
+    }
+
+    override suspend fun refreshAnnouncements(
+        account: StudyAccount.Real, profile: UniversityProfile, manual: Boolean,
+    ): SyncResult {
+        require(account.profileId == profile.id)
+        val lock = active.computeIfAbsent(account) { Mutex() }
+        if (!lock.tryLock()) return SyncResult.InProgress
+        try {
+            if (cache.status(account).session == SessionStatus.EXPIRED) return SyncResult.SessionExpired
+            if (manual) {
+                val remaining = reserveManual(account)
+                if (remaining > 0) return SyncResult.Cooldown(remaining)
+            }
+            return refreshAnnouncementsLocked(account, profile)
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    override suspend fun markAnnouncementRead(account: StudyAccount, externalKey: String) =
+        cache.markAnnouncementRead(account, externalKey)
+
+    override suspend fun loadAnnouncementDetail(
+        account: StudyAccount.Real, profile: UniversityProfile, externalKey: String,
+    ): SyncResult {
+        require(account.profileId == profile.id)
+        val lock = active.computeIfAbsent(account) { Mutex() }
+        if (!lock.tryLock()) return SyncResult.InProgress
+        try {
+            val cached = cache.readAnnouncement(account, externalKey)
+                ?: return SyncResult.Unavailable(SyncErrorCode.ANNOUNCEMENTS_NOT_FOUND)
+            if (cached.content != null) return SyncResult.Updated(emptyList())
+            if (cache.status(account).session == SessionStatus.EXPIRED) return SyncResult.SessionExpired
+            val source = announcements ?: return SyncResult.Unavailable(SyncErrorCode.ANNOUNCEMENTS_NOT_FOUND)
+            val detail = source.detail(account, profile, cached)
+            if (!cache.writeAnnouncementDetail(account, externalKey, detail)) {
+                return SyncResult.Unavailable(SyncErrorCode.ANNOUNCEMENTS_NOT_FOUND)
+            }
+            reportAnnouncements(AnnouncementDiagnostic.DetailFetched(account.slot))
+            return SyncResult.Updated(emptyList())
+        } catch (failure: IOException) {
+            return announcementFailure(account, failure)
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    private suspend fun refreshAnnouncementsLocked(account: StudyAccount.Real, profile: UniversityProfile): SyncResult {
+        val source = announcements ?: return SyncResult.Unavailable(SyncErrorCode.ANNOUNCEMENTS_NOT_FOUND)
+        if (profile.announcements == null) return SyncResult.Unavailable(SyncErrorCode.ANNOUNCEMENTS_NOT_FOUND)
+        reportAnnouncements(AnnouncementDiagnostic.Start(account.slot))
+        return try {
+            val keys = cache.writeAnnouncements(account, source.fetch(account, profile), now(), profile.announcements.emptyNoticePattern?.let(::Regex))
+            SyncResult.Updated(emptyList(), keys)
+        } catch (failure: IOException) {
+            announcementFailure(account, failure)
+        }
+    }
+
+    private suspend fun announcementFailure(account: StudyAccount.Real, failure: IOException): SyncResult {
+        val code = diagnoseExamStatistics(failure, account.slot).code
+        reportAnnouncements(AnnouncementDiagnostic.Failed(account.slot, code))
+        return if (code == SyncErrorCode.SESSION_EXPIRED || code == SyncErrorCode.COOKIE_MISSING) {
+            cache.setSession(account, SessionStatus.EXPIRED)
+            SyncResult.SessionExpired
+        } else SyncResult.Unavailable(code)
     }
 
     override suspend fun fetchExamAverage(
@@ -208,6 +286,8 @@ internal class AcademicSyncRepository(
                 ExamStatisticsCounts(graded.size, graded.count { course -> course.exams.any(PublishedExam::hasDetail) },
                     graded.sumOf { it.exams.size }))
         }
+        if (trigger != SyncTrigger.GRADE_CHECK && announcements != null && profile.announcements != null &&
+            refreshAnnouncementsLocked(account, profile) == SyncResult.SessionExpired) return SyncResult.SessionExpired
         return SyncResult.Updated(changes)
     }
 }

@@ -37,7 +37,77 @@
       "expiryError": ":is(#lblSonuclar, [role=alert], .alert-danger):matches((?iu)^\\s*(?:oturum(?:unuz)?(?:un)?\\s+(?:süresi\\s+dol(?:du|muştur)|sona\\s+erdi)|oturum\\s+zaman\\s+aşımı)[.!]?\\s*$)"
     }
   },
+  "announcements": {
+    "shellPath": "/oibs/std/index.aspx?curOp=0",
+    "menuSelector": ":is(a, button, [role=tab]):is([href*=announcement.aspx], [href*=duyuru], [onclick*=announcement.aspx], [onclick*=duyuru], :matches((?iu)^\\s*(?:(?:Genel|Fakülte|Bölüm)\\s+)?Duyuru(?:su|lar|ları)?\\s*$))",
+    "frameSelector": "iframe:is([src*=announcement],[src*=duyuru],[data-src*=announcement],[data-src*=duyuru]), frame:is([src*=announcement],[src*=duyuru])",
+    "menuUrlFunctions": ["menu_close"],
+    "categoryLabels": {"general": "(?iu)\\bgenel\\s+duyuru", "faculty": "(?iu)\\bfakülte(?:ye|si|nin)?\\s+(?:ait\\s+)?duyuru", "department": "(?iu)\\bbölüm(?:e|ü|ün)?\\s+(?:ait\\s+)?duyuru"},
+    "candidatePaths": [
+      "/oibs/std/announcement.aspx",
+      "/oibs/std/duyuru_new.aspx"
+    ],
+    "stableDetailQueryKeys": [
+      "id",
+      "duyuruid",
+      "announcementid"
+    ],
+    "datePatterns": [
+      "d.M.uuuu HH:mm:ss",
+      "d.M.uuuu HH:mm",
+      "d.M.uuuu",
+      "d/M/uuuu HH:mm",
+      "d/M/uuuu",
+      "d MMMM uuuu HH:mm",
+      "d MMMM uuuu",
+      "uuuu-MM-dd HH:mm",
+      "uuuu-MM-dd"
+    ],
+    "zoneId": "Europe/Istanbul",
+    "emptyNoticePattern": "(?iu)^\\s*(?:(?:henüz|herhangi\\s+bir|aktif|yeni|genel|fakülte|bölüm|yayınlanmış|yayınlanan|mevcut)\\s+)*(?:duyuru(?:su|lar[ıi])?|kay[ıi]t)(?:\\s+(?:kaydı|listesi))?\\s*[:–-]?\\s*(?:(?:bulunma(?:dı|maktadır|yor)|yok(?:tur)?|mevcut\\s+değil(?:dir)?)|kay[ıi]t\\s+bulunamadı)\\s*[.!]?\\s*$",
+    "selectors": {
+      "list": "table:is([id*=duyuru],[id*=announcement],.announcement-list), [data-announcements], .announcement-list, .announcements, .duyuru-listesi, [id*=duyuru]:is(ul,section), [id*=announcement]:is(ul,section)",
+      "shellList": "[data-announcements], .announcement-list, .announcements, .duyuru-listesi, table:is([id*=duyuru],[id*=announcement])",
+      "row": "tr:has(> td), li, [data-announcement-id], .announcement-item, .duyuru-item",
+      "title": ".announcement-title, .duyuru-baslik, [data-title], h2, h3, h4, td:has(> a) > a, td:first-child",
+      "date": "time, .announcement-date, .duyuru-tarih, [data-date], td:matchesOwn(^\\s*\\d{1,2}[./]\\d{1,2}[./]\\d{4}.*$)",
+      "sender": "[data-sender], .announcement-sender, .duyuru-gonderen",
+      "category": "[data-category], .announcement-category, .duyuru-kategori",
+      "summary": ".announcement-summary, .duyuru-ozet",
+      "inline": ".announcement-content, .duyuru-icerik, [data-announcement-content], .accordion-body, .modal-body",
+      "action": "a[href], [onclick], [data-url], [data-target], [data-bs-target]",
+      "detail": ".announcement-detail, .announcement-content, .duyuru-detay, .duyuru-icerik, [data-announcement-content], .modal-body, [id*=duyuru]:is(div,section)[id*=icerik]",
+      "empty": "[data-announcements-empty], .announcement-empty, :is(td,p,span):matchesOwn((?iu)^\\s*(?:Henüz duyuru bulunmuyor|Duyuru bulunamadı|Kayıt bulunamadı)\\.?\\s*$)",
+      "form": "form[method=post]",
+      "fields": "input[type=hidden][name], select[name]"
+    }
+  },
   "pages": {
+    "transcript": {
+      "menu": {
+        "shellPath": "/oibs/std/index.aspx?curOp=0",
+        "linkSelector": "a:matches((?iu)^\\s*Transkript\\s*$)",
+        "linkAttributes": ["onclick"],
+        "iframeSelector": "iframe[src], iframe[data-src], frame[src]"
+      }
+    },
+    "officialAgno": {
+      "agnoRowsOldestFirst": true,
+      "menu": {
+        "shellPath": "/oibs/std/index.aspx?curOp=0",
+        "linkSelector": ":is(a,button):matches((?iu)^\\s*(?:Öğrenci\\s+)?Dönem Ortalamaları\\s*$), a[href*=ogrenci_donem_ortalamalari.aspx], a[onclick*=ogrenci_donem_ortalamalari.aspx]",
+        "linkAttributes": ["onclick"],
+        "iframeSelector": "iframe[src], iframe[data-src], frame[src]",
+        "formSelectors": { "form": "form[method=post]", "fields": "input[type=hidden][name], select[name]" }
+      },
+      "selectors": {
+        "contentSignature": "table[id*=grdOrtalamasi], [id$=lblAGNO], table:has(:is(th,td):matches((?iu)^\\s*(?:AGNO|GANO|GNO|(?:Ağırlıklı )?Genel(?: Not)? Ortalama(?:s[ıi])?)\\s*$))",
+        "summaryValue": "[id$=lblAGNO], [id$=lblGANO]",
+        "summaryTable": "table[id*=grdOrtalamasi], table:has(:is(th,td):matches((?iu)^\\s*(?:AGNO|GANO|GNO|(?:Ağırlıklı )?Genel(?: Not)? Ortalama(?:s[ıi])?)\\s*$))",
+        "agnoHeader": ":is(th,td):matches((?iu)^\\s*(?:AGNO|GANO|GNO|(?:Ağırlıklı )?Genel(?: Not)? Ortalama(?:s[ıi])?)\\s*$)",
+        "termHeader": ":is(th,td):matches((?iu)^\\s*Dönem(?: Adı)?\\s*$)"
+      }
+    },
     "grades": {
       "path": "/oibs/std/not_listesi_op.aspx",
       "examStatistics": {

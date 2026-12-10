@@ -121,13 +121,25 @@ fun DashboardScreen(state: ObesUiState, viewModel: ObesViewModel) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val year = state.latestGradedYear
                     val term = state.latestGradedTerm
-                    Metric("Genel Ortalama (AGNO)", state.averages.overall.formatted())
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Metric("Son Kesinleşen Yıl Ortalaması", state.averages.years[year].formatted(), Modifier.weight(1f), year)
-                        Metric("Son Kesinleşen Dönem Ortalaması", state.averages.terms[term].formatted(),
-                            Modifier.weight(1f), data.termLabels[term])
+                    Metric("Genel Ortalama (AGNO)", state.displayAgno.formatted())
+                    if (state.usesOfficialAgno) {
+                        Text(if (state.displayAgno == null) "OBS ortalaması henüz alınmadı" else "Resmî OBS ortalaması",
+                            style = MaterialTheme.typography.bodySmall)
                     }
-                    Text("Kesinleşmiş harf notlarıyla hesaplanır", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val yearSource = if (year != null && year == state.officialAgnoAcademicYear) "$year · Resmî OBS" else year
+                        Metric("Son Kesinleşen Yıl Ortalaması", state.yearAverage(year).formatted(), Modifier.weight(1f), yearSource)
+                        val termSource = listOfNotNull(data.termLabels[term], state.termAverageSource(term))
+                            .joinToString(" · ").ifEmpty { null }
+                        Metric("Son Kesinleşen Dönem Ortalaması", state.termAverage(term).formatted(),
+                            Modifier.weight(1f), termSource)
+                    }
+                    val calculationLabel = when {
+                        state.officialAgnoAcademicYear != null -> null
+                        state.usesOfficialAgno -> "Yıl ortalamasını OBES hesaplar"
+                        else -> "Kesinleşmiş harf notlarıyla hesaplanır"
+                    }
+                    if (calculationLabel != null) Text(calculationLabel, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -292,6 +304,7 @@ private fun RiskBadge(risk: AttendanceRisk) {
 
 @Composable
 fun SettingsScreen(state: ObesUiState, viewModel: ObesViewModel) {
+    val updates: AppUpdateViewModel = androidx.hilt.navigation.compose.hiltViewModel()
     val themes = listOf(ThemeMode.SYSTEM to "Sistem", ThemeMode.LIGHT to "Açık",
         ThemeMode.DARK to "Koyu", ThemeMode.AMOLED to "AMOLED Saf Siyah")
     val demo = state.preferences.active is StudyAccount.Demo
@@ -313,6 +326,7 @@ fun SettingsScreen(state: ObesUiState, viewModel: ObesViewModel) {
         item {
             GradeNotificationSettings(state.preferences.gradeCheckInterval, viewModel::setGradeInterval)
         }
+        item { AppUpdateSettings(updates) }
         item {
             Panel {
                 val section = if (state.preferences.activeSlot == AccountSlot.SECONDARY) "İkincil Bölüm" else "Birincil Bölüm"

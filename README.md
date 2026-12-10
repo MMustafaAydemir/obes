@@ -2,13 +2,29 @@
 
 OBES, Proliz tabanlı öğrenci bilgi sistemleri için çevrimdışı kullanılabilen bir Android istemcisidir. Samsun Üniversitesi OBS profili uygulamayla birlikte gelir. OBES bağımsız bir açık kaynak projedir. Üniversitenin resmî uygulaması değildir.
 
-## Özellikler
+## Kurulum
 
-- Dönem notları, haftalık ders programı ve devamsızlık takibi
-- Kesinleşmiş harf notlarından yerel kredi veya AKTS ağırlıklı dönem, yıl ve genel ortalamalar
-- Harf notu ve ağırlıklı sınav puanıyla canlı AGNO simülasyonu
-- Kayıtlı verilerle çevrimdışı kullanım ve ayrı bir sentetik Demo modu
-- İsteğe bağlı arka plan not kontrolü ve yerel Android bildirimleri
+[GitHub Releases’ten son APK’yı indirin](https://github.com/MMustafaAydemir/obes/releases/latest). Android 8.0 ve üzeri desteklenir. İlk açılışta OBS hesabınızla giriş yapabilir veya **Demo Modu ile İncele** seçeneğini kullanabilirsiniz.
+
+Yeni sürümleri **Ayarlar → Güncelleştirmeleri denetle** üzerinden kontrol edin. OBES indirmeden önce onayınızı alır. Aynı yayın anahtarıyla imzalanmış yerinde güncellemeler, kayıtlı hesapları ve tercihleri korur.
+
+## Neler yapabilirsiniz?
+
+- **Özet ve Notlar** ekranlarında dönem ortalamalarını, AGNO’yu ve sınav notlarını görün. Not simülatörü ile olası değişimleri deneyin.
+- **Program, Devamsızlık ve Duyurular** sekmelerinden haftanızı ve OBS’deki gelişmeleri takip edin. Daha önce eşitlenen akademik verileri çevrimdışı açın.
+- Sağ üst köşeden **Birincil Bölüm** ve **İkincil Bölüm** arasında geçiş yapın. Örneğin ana dalınızı ve ÇAP hesabınızı ayrı tutun.
+
+## Ekran görüntüleri
+
+| Özet | Notlar | Haftalık program |
+| --- | --- | --- |
+| <img src="docs/screenshots/demo-summary.png" width="230" alt="Demo modunda dönem ve yıl ortalamalarını gösteren Özet ekranı"> | <img src="docs/screenshots/demo-grades.png" width="230" alt="Demo modunda dönem seçimi ve AGNO simülatörü bulunan Notlar ekranı"> | <img src="docs/screenshots/demo-schedule.png" width="230" alt="Örnek ders ve öğretim elemanı adlarıyla haftalık program"> |
+
+Demo ekranlarındaki ders, not, derslik ve öğretim elemanı bilgileri sentetiktir.
+
+| Birincil Bölüm | İkincil Bölüm |
+| --- | --- |
+| <img src="docs/screenshots/primary.png" width="330" alt="Sağ üst menüde Birincil Bölüm seçili"> | <img src="docs/screenshots/secondary.png" width="330" alt="Sağ üst menüde İkincil Bölüm seçili"> |
 
 ## Mahremiyet
 
@@ -29,6 +45,10 @@ JDK 17, Android SDK Platform 35, Build Tools 35.0.0 ve Platform Tools gerekir. `
 ```
 
 İlk derlemede Gradle bağımlılıkları indirilir. Bağımlılıklar önbelleğe alındıktan sonra komutları `--offline` ile çalıştırabilirsiniz. Release APK yerel imza yapılandırması olmadan imzasız üretilir.
+
+## Güncelleme yayını
+
+[GitHub Releases](https://github.com/MMustafaAydemir/obes/releases) için artırılmış `versionCode` ve yeni `versionName` ile paket oluşturun. Önceki resmî APK ile aynı anahtarı kullanarak imzalayın. APK içindeki sürümü doğrulayıp `vX.Y.Z` etiketi altına `obes-vX.Y.Z-release.apk` adıyla yükleyin. Güncelleyici GitHub'ın yayımladığı SHA-256 özetini, APK sürümünü, paket adını ve sertifikasını denetler. Android, güncelleştirmeyi mevcut kurulumun üzerine yazar ve uygulama verilerini korur.
 
 ## Lisans
 

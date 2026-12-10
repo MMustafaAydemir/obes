@@ -23,6 +23,12 @@ value class SyncErrorCode private constructor(val value: String) {
         internal val HTTP_5XX = SyncErrorCode("HTTP_5XX")
         internal val GPA_RECALC_SKIPPED_NO_LETTER_CHANGE = SyncErrorCode("GPA_RECALC_SKIPPED_NO_LETTER_CHANGE")
         internal val GPA_RECALCULATED_ON_LETTER_DIFF = SyncErrorCode("GPA_RECALCULATED_ON_LETTER_DIFF")
+        internal val OFFICIAL_AGNO_UPDATED = SyncErrorCode("OFFICIAL_AGNO_UPDATED")
+        internal val OFFICIAL_AGNO_NOT_FOUND = SyncErrorCode("OFFICIAL_AGNO_NOT_FOUND")
+        internal val OFFICIAL_AGNO_REQUEST_FAILED = SyncErrorCode("OFFICIAL_AGNO_REQUEST_FAILED")
+        internal val OFFICIAL_DNO_UPDATED = SyncErrorCode("OFFICIAL_DNO_UPDATED")
+        internal val OFFICIAL_DNO_NOT_FOUND = SyncErrorCode("OFFICIAL_DNO_NOT_FOUND")
+        internal val OFFICIAL_DNO_REQUEST_FAILED = SyncErrorCode("OFFICIAL_DNO_REQUEST_FAILED")
         internal val LOGIN_REJECTED_OTHER = SyncErrorCode("LOGIN_REJECTED_OTHER")
         internal val DIRECT_LOGIN_TRIGGERED = SyncErrorCode("DIRECT_LOGIN_TRIGGERED")
         internal val DIRECT_LOGIN_CAPTCHA_READY = SyncErrorCode("DIRECT_LOGIN_CAPTCHA_READY")
@@ -32,6 +38,7 @@ value class SyncErrorCode private constructor(val value: String) {
         internal val EXAM_AVG_PARSE_MISS = SyncErrorCode("EXAM_AVG_PARSE_MISS")
         internal val EXAM_AVG_CACHE_MISS = SyncErrorCode("EXAM_AVG_CACHE_MISS")
         internal val GRADES_TRIGGER_SUMMARY = SyncErrorCode("GRADES_TRIGGER_SUMMARY")
+        internal val ANNOUNCEMENTS_NOT_FOUND = SyncErrorCode("ANNOUNCEMENTS_NOT_FOUND")
 
         internal fun nativeLogin(reason: String): SyncErrorCode = SyncErrorCode("INTERACTIVE_$reason")
 

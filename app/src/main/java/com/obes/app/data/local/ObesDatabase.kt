@@ -15,13 +15,33 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ScheduleSlotEntity::class,
         AttendanceEntity::class,
         AcademicTermEntity::class,
+        AnnouncementEntity::class,
     ],
-    version = 7,
-    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4)],
+    version = 9,
+    autoMigrations = [
+        AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3), AutoMigration(from = 3, to = 4),
+        AutoMigration(from = 8, to = 9),
+    ],
     exportSchema = true,
 )
 abstract class ObesDatabase : RoomDatabase() {
     abstract fun studentDataDao(): StudentDataDao
+}
+
+internal val announcementsMigration = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE student_accounts ADD COLUMN lastAnnouncementsSyncAt INTEGER")
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS announcements (
+                accountId TEXT NOT NULL, externalKey TEXT NOT NULL, title TEXT NOT NULL,
+                publishedAtText TEXT, publishedAtEpochMillis INTEGER, sender TEXT, category TEXT,
+                summary TEXT, content TEXT, linksJson TEXT NOT NULL, hasDetail INTEGER NOT NULL,
+                isRead INTEGER NOT NULL, matchKey TEXT, PRIMARY KEY(accountId, externalKey),
+                FOREIGN KEY(accountId) REFERENCES student_accounts(id) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_announcements_accountId ON announcements (accountId)")
+    }
 }
 
 internal val examPostBackMigration = object : Migration(6, 7) {

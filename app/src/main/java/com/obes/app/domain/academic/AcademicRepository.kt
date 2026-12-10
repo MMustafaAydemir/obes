@@ -50,12 +50,14 @@ data class CachedAcademics(
     val data: AcademicSnapshot = AcademicSnapshot(),
     val sync: SyncStatus = SyncStatus(),
     val averages: LocalAverages = LocalAverages(),
+    val announcements: AnnouncementFeed = AnnouncementFeed(),
+    val officialAgnoSyncedAt: Long? = null,
 )
 
 enum class SyncTrigger { MANUAL, BACKGROUND, GRADE_CHECK }
 
 sealed interface SyncResult {
-    data class Updated(val gradeChanges: List<GradeChange>) : SyncResult
+    data class Updated(val gradeChanges: List<GradeChange>, val announcementKeys: Set<String> = emptySet()) : SyncResult
     data class Cooldown(val remainingMillis: Long) : SyncResult
     data object InProgress : SyncResult
     data object SessionExpired : SyncResult
@@ -78,6 +80,9 @@ interface AcademicRepository {
     suspend fun markSignedIn(account: StudyAccount.Real)
     suspend fun resumeAfterSignIn(account: StudyAccount.Real, profile: UniversityProfile): SyncResult
     suspend fun clearCache(account: StudyAccount)
+    suspend fun refreshAnnouncements(account: StudyAccount.Real, profile: UniversityProfile, manual: Boolean): SyncResult
+    suspend fun markAnnouncementRead(account: StudyAccount, externalKey: String)
+    suspend fun loadAnnouncementDetail(account: StudyAccount.Real, profile: UniversityProfile, externalKey: String): SyncResult
     suspend fun fetchExamAverage(
         account: StudyAccount.Real, profile: UniversityProfile, course: CourseId, examId: String, force: Boolean,
     ): ExamAverageResult

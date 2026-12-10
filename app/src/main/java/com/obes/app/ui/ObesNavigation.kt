@@ -9,7 +9,9 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -88,7 +90,6 @@ fun ObesNavigation(gradeDestinations: Flow<AccountSlot>, viewModel: ObesViewMode
 @Composable
 private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: SnackbarHostState) {
     val demo = state.preferences.active is StudyAccount.Demo
-    val secondary = state.preferences.activeSlot == AccountSlot.SECONDARY && !demo
     val recovery by viewModel.quickReAuth.collectAsStateWithLifecycle()
     val academicTab = state.controls.tab != ObesTab.SETTINGS
     Scaffold(
@@ -99,7 +100,7 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
                     Column {
                         Text("OBES", style = MaterialTheme.typography.titleLarge)
                         state.profile?.let {
-                            Text(if (secondary) "İkincil Bölüm" else it.name, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            Text(it.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 },
@@ -109,9 +110,8 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
                             Icon(Icons.Filled.Refresh, contentDescription = "Yenile")
                         }
                     }
-                    if (secondary) {
-                        TextButton(onClick = viewModel::toggleWorkspace, enabled = !state.busy,
-                            modifier = Modifier.named("Birincil Bölüme Dön")) { Text("Birincil Bölüme Dön") }
+                    IconButton(onClick = { viewModel.selectTab(ObesTab.SETTINGS) }) {
+                        Icon(Icons.Filled.Settings, contentDescription = "Ayarlar")
                     }
                     if (demo) {
                         Surface(
@@ -123,28 +123,27 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
                             Text("Demo Modu", Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 style = MaterialTheme.typography.labelMedium)
                         }
+                    } else {
+                        WorkspaceMenu(state.preferences.activeSlot, !state.busy, viewModel::selectWorkspace)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
         },
         bottomBar = {
-            NavigationBar {
-                ObesTab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = state.controls.tab == tab, onClick = { viewModel.selectTab(tab) },
-                        modifier = Modifier.named("${tab.label} sekmesi"),
-                        icon = { Icon(tab.icon, contentDescription = null) },
-                        label = { Text(if (tab == ObesTab.ATTENDANCE) "Devam-\nsızlık" else tab.label, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelSmall) },
-                    )
+            BoxWithConstraints {
+                val showLabels = maxWidth >= 345.dp && LocalDensity.current.fontScale <= 1.25f
+                NavigationBar {
+                    ObesTab.entries.filter { it != ObesTab.SETTINGS }.forEach { tab ->
+                        NavigationBarItem(
+                            selected = state.controls.tab == tab, onClick = { viewModel.selectTab(tab) },
+                            modifier = Modifier.named("${tab.label} sekmesi"),
+                            icon = { Icon(tab.icon, contentDescription = null) },
+                            label = if (showLabels) ({ Text(if (tab == ObesTab.ATTENDANCE) "Devam-\nsızlık" else tab.label, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall) }) else null,
+                        )
+                    }
                 }
-                NavigationBarItem(
-                    selected = secondary, onClick = viewModel::toggleWorkspace, enabled = !state.busy && !demo,
-                    modifier = Modifier.named("İkincil Bölüm sekmesi"),
-                    icon = { Icon(Icons.Filled.Person, contentDescription = null) },
-                    label = { Text("İkincil\nBölüm", maxLines = 2, style = MaterialTheme.typography.labelSmall) },
-                )
             }
         },
         snackbarHost = { SnackbarHost(notices) },
@@ -172,6 +171,7 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
                     ObesTab.GRADES -> GradesScreen(state, viewModel)
                     ObesTab.SCHEDULE -> ScheduleScreen(state.cached.data.schedule, state.cached.data.courses)
                     ObesTab.ATTENDANCE -> AttendanceScreen(state, viewModel)
+                    ObesTab.ANNOUNCEMENTS -> AnnouncementsScreen(state, viewModel)
                     ObesTab.SETTINGS -> Unit
                 }
             } else {
@@ -184,11 +184,46 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
     }
 }
 
+@Composable
+internal fun WorkspaceMenu(activeSlot: AccountSlot, enabled: Boolean, onSelect: (AccountSlot) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(
+            onClick = { expanded = true },
+            enabled = enabled,
+            modifier = Modifier.named("Bölüm değiştir, ${activeSlot.sectionLabel}"),
+        ) {
+            Text(activeSlot.sectionLabel.substringBefore(' '), maxLines = 1)
+            Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+            AccountSlot.entries.forEach { slot ->
+                val isActive = slot == activeSlot
+                DropdownMenuItem(
+                    text = { Text(slot.sectionLabel) },
+                    onClick = {
+                        expanded = false
+                        onSelect(slot)
+                    },
+                    modifier = Modifier.semantics { selected = isActive },
+                    trailingIcon = if (isActive) ({ Icon(Icons.Filled.Check, contentDescription = null) }) else null,
+                )
+            }
+        }
+    }
+}
+
+private val AccountSlot.sectionLabel get() = when (this) {
+    AccountSlot.PRIMARY -> "Birincil Bölüm"
+    AccountSlot.SECONDARY -> "İkincil Bölüm"
+}
+
 private val ObesTab.icon get() = when (this) {
     ObesTab.SUMMARY -> Icons.Filled.Home
     ObesTab.GRADES -> Icons.AutoMirrored.Filled.List
     ObesTab.SCHEDULE -> Icons.Filled.DateRange
     ObesTab.ATTENDANCE -> Icons.Filled.CheckCircle
+    ObesTab.ANNOUNCEMENTS -> Icons.Filled.Notifications
     ObesTab.SETTINGS -> Icons.Filled.Settings
 }
 

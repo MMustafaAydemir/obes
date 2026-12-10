@@ -209,7 +209,7 @@ class ObesViewModelTest {
             every { repo.observe(secondary) } returns flowOf(CachedAcademics())
             runCurrent()
             vm.predict(id, GradePrediction.Letter("AA"))
-            vm.toggleWorkspace()
+            vm.selectWorkspace(AccountSlot.SECONDARY)
             runCurrent()
             assertEquals(secondary, vm.state.value.preferences.active)
             assertTrue(vm.state.value.cached.data.courses.isEmpty())
@@ -220,7 +220,7 @@ class ObesViewModelTest {
             coVerify(exactly = 0) { credentials.clearFor(real); repo.clearCache(real) }
             verify(exactly = 0) { cookieStore.open(profile, real.localId) }
             assertEquals(real, preferences.value.account(AccountSlot.PRIMARY))
-            vm.toggleWorkspace()
+            vm.selectWorkspace(AccountSlot.PRIMARY)
             runCurrent()
             assertEquals(actual, vm.state.value.cached.data)
             assertEquals(GradePrediction.Letter("AA"), vm.state.value.controls.predictions.predictions[id])
@@ -362,7 +362,7 @@ class ObesViewModelTest {
             runCurrent()
             vm.attachNativeLogin(oldOwner, AccountSlot.PRIMARY, profile.id)
             runCurrent()
-            vm.toggleWorkspace()
+            vm.selectWorkspace(target)
             runCurrent()
             assertTrue(vm.nativeLogin.value.loading)
             assertEquals(NativeLoginTarget(target, profile.id), vm.nativeLogin.value.target)

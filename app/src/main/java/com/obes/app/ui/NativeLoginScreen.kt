@@ -1,6 +1,5 @@
 package com.obes.app.ui
 
-import com.obes.app.domain.academic.AccountSlot
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
@@ -40,6 +39,7 @@ internal fun nativeLoginBlockReason(
     else -> null
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LoginScreen(state: ObesUiState, viewModel: ObesViewModel, notices: SnackbarHostState) {
     val profile = state.loginProfile
@@ -62,16 +62,22 @@ fun LoginScreen(state: ObesUiState, viewModel: ObesViewModel, notices: SnackbarH
         onDispose { viewModel.detachNativeLogin(owner) }
     }
 
-    Scaffold(snackbarHost = { SnackbarHost(notices) }, containerColor = MaterialTheme.colorScheme.background) { padding ->
+    Scaffold(
+        snackbarHost = { SnackbarHost(notices) },
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text("Giriş") },
+                actions = { WorkspaceMenu(slot, !state.busy, viewModel::selectWorkspace) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+            )
+        },
+    ) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()
                 .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (state.preferences.activeSlot == AccountSlot.SECONDARY) {
-                Text("İkincil Bölüm", style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = viewModel::toggleWorkspace, enabled = !state.busy) { Text("Birincil Bölüme Dön") }
-            }
             Surface(
                 shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -163,10 +169,6 @@ fun LoginScreen(state: ObesUiState, viewModel: ObesViewModel, notices: SnackbarH
             ) { Text("Tarayıcı / e-Devlet ile Giriş (WebView)") }
             OutlinedButton(onClick = { viewModel.enterDemo() }, enabled = profile != null && !state.busy,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Demo Modu ile İncele") }
-            if (state.preferences.activeSlot == AccountSlot.PRIMARY &&
-                state.preferences.active == null) {
-                TextButton(onClick = viewModel::toggleWorkspace, enabled = !state.busy) { Text("İkincil Bölüm") }
-            }
             if (state.preferences.active != null) {
                 TextButton(onClick = viewModel::returnToCache, enabled = !state.busy) { Text("Kayıtlı verilere dön") }
             }

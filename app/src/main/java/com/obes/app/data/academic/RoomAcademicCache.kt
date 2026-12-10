@@ -2,6 +2,7 @@ package com.obes.app.data.academic
 
 import androidx.room.withTransaction
 import com.obes.app.data.local.*
+import com.obes.app.data.proliz.AnnouncementText
 import com.obes.app.data.remote.SyncDiagnostic
 import com.obes.app.data.remote.reportSyncDiagnostic
 import com.obes.app.domain.academic.*
@@ -26,6 +27,50 @@ internal class RoomAcademicCache @Inject constructor(
 
     override suspend fun status(account: StudyAccount): SyncStatus =
         dao.readAccount(account.key)?.validated(account)?.toStatus() ?: SyncStatus()
+
+    override suspend fun writeAnnouncements(account: StudyAccount, items: List<Announcement>, syncedAt: Long, emptyNotice: Regex?) =
+        database.withTransaction {
+            val previous = readOrCreate(account)
+            val (placeholders, existing) = dao.readAnnouncements(account.key).partition {
+                it.externalKey.startsWith("fallback:") && it.publishedAtText == null && it.summary == null &&
+                    it.content == null && !it.hasDetail && emptyNotice?.matches(it.title) == true
+            }
+            val byId = existing.associateBy(AnnouncementEntity::externalKey)
+            val byMatch = existing.groupBy(AnnouncementEntity::matchKey)
+            val keysInFeed = items.groupingBy(Announcement::matchKey).eachCount()
+            val idsInFeed = items.mapTo(hashSetOf(), Announcement::externalKey)
+            dao.upsertAccount(previous.copy(lastAnnouncementsSyncAt = syncedAt))
+            if (placeholders.isNotEmpty()) dao.deleteAnnouncementKeys(account.key, placeholders.map(AnnouncementEntity::externalKey))
+            val updated = items.map { item ->
+                val old = byId[item.externalKey] ?: byMatch[item.matchKey]?.singleOrNull()?.takeIf {
+                    item.matchKey != null && keysInFeed[item.matchKey] == 1 && it.externalKey !in idsInFeed &&
+                        (item.externalKey.startsWith("fallback:") || it.externalKey.startsWith("fallback:"))
+                }
+                AnnouncementEntity(account.key, old?.externalKey ?: item.externalKey, item.title,
+                    item.publishedAtText ?: old?.publishedAtText, item.publishedAtEpochMillis ?: old?.publishedAtEpochMillis,
+                    item.sender ?: old?.sender, item.category ?: old?.category, item.summary ?: old?.summary,
+                    item.content ?: old?.content, if (item.content != null || old == null) Json.encodeToString(item.links) else old.linksJson,
+                    item.hasDetail || old?.hasDetail == true, old?.isRead == true || item.isRead, item.matchKey ?: old?.matchKey)
+            }
+            if (updated.isNotEmpty()) dao.upsertAnnouncements(updated)
+            updated.mapTo(hashSetOf(), AnnouncementEntity::externalKey)
+        }
+
+    override suspend fun readAnnouncement(account: StudyAccount, externalKey: String): Announcement? {
+        dao.readAccount(account.key)?.validated(account) ?: return null
+        return dao.readAnnouncement(account.key, externalKey)?.toAnnouncement()
+    }
+
+    override suspend fun markAnnouncementRead(account: StudyAccount, externalKey: String) = database.withTransaction {
+        dao.readAccount(account.key)?.validated(account) ?: return@withTransaction
+        dao.markAnnouncementRead(account.key, externalKey)
+    }
+
+    override suspend fun writeAnnouncementDetail(account: StudyAccount, externalKey: String, detail: AnnouncementText): Boolean =
+        database.withTransaction {
+            dao.readAccount(account.key)?.validated(account) ?: return@withTransaction false
+            dao.storeAnnouncementDetail(account.key, externalKey, detail.content, Json.encodeToString(detail.links)) == 1
+        }
 
     override suspend fun readExam(account: StudyAccount.Real, course: CourseId, examId: String): PublishedExam? {
         val enrollment = examEnrollment(account, course) ?: return null
@@ -60,10 +105,11 @@ internal class RoomAcademicCache @Inject constructor(
             val previous = dao.readAccount(account.key)?.validated(account) ?: return@withTransaction
             dao.deleteEnrollments(account.key)
             dao.deleteTerms(account.key)
+            if (previous.lastAnnouncementsSyncAt != null) dao.deleteAnnouncements(account.key)
             dao.upsertAccount(previous.copy(
                 lastSyncedAtEpochMillis = null, scheduleTerm = null, cumulativeGpa = null,
                 officialAgno = null, officialDno = null, officialTotalCredits = null, officialSummaryUpdatedAt = null,
-                gradeFingerprint = null, localAveragesJson = null,
+                gradeFingerprint = null, localAveragesJson = null, lastAnnouncementsSyncAt = null,
             ))
         }
     }
@@ -82,13 +128,22 @@ internal class RoomAcademicCache @Inject constructor(
         val (changes, diagnostic) = database.withTransaction {
             val previous = dao.readSnapshot(account.key)?.validated(account)
             val oldAccount = previous?.account ?: readOrCreate(account)
+            val officialAgno = snapshot.officialAgno?.takeIf { account is StudyAccount.Real && it in 0.0..4.0 }
             val updated = oldAccount.copy(
                 lastSyncedAtEpochMillis = if (snapshot.gradesOnly) oldAccount.lastSyncedAtEpochMillis else now,
                 sessionStatus = if (account is StudyAccount.Real) SessionStatus.ACTIVE.name else oldAccount.sessionStatus,
                 scheduleTerm = snapshot.scheduleTerm ?: oldAccount.scheduleTerm,
+                officialAgno = officialAgno ?: oldAccount.officialAgno,
+                officialSummaryUpdatedAt = if (officialAgno != null) now else oldAccount.officialSummaryUpdatedAt,
             )
             dao.upsertAccount(updated)
-            dao.upsertTerms(snapshot.termLabels.map { (key, label) -> AcademicTermEntity(account.key, key, label) })
+            val previousTerms = previous?.terms.orEmpty().associateBy(AcademicTermEntity::termKey)
+            dao.upsertTerms(snapshot.termLabels.map { (key, label) ->
+                val dno = snapshot.officialTermAverages[key]?.takeIf { it in 0.0..4.0 }
+                AcademicTermEntity(account.key, key, label, if (account is StudyAccount.Real) {
+                    dno ?: previousTerms[key]?.officialDno
+                } else null)
+            })
             val oldCourses = previous?.enrollments.orEmpty().associateBy { it.enrollment.courseId() }
             val oldExams = previous?.enrollments.orEmpty().associate { row ->
                 row.enrollment.id to row.exams.associateBy(ExamEntity::examId)
@@ -231,6 +286,9 @@ private fun AccountSnapshot.courses(): List<Course> = enrollments.map { row ->
 private fun ExamEntity.published() = PublishedExam(examId, label, score, weightPercent, classAverage, hasDetail,
     postBackTarget?.let { target -> postBackArgument?.let { ExamPostBack(target, it) } })
 
+private fun AnnouncementEntity.toAnnouncement() = Announcement(externalKey, title, publishedAtText, publishedAtEpochMillis,
+    sender, category, summary, content, Json.decodeFromString<List<AnnouncementLink>>(linksJson), hasDetail, isRead, matchKey)
+
 private fun AccountSnapshot.toDomain(): CachedAcademics {
     val labels = terms.associate { it.termKey to it.label }.toMutableMap()
     for (row in enrollments) {
@@ -260,9 +318,17 @@ private fun AccountSnapshot.toDomain(): CachedAcademics {
         AcademicSnapshot(
             courses(), schedule, attendance, labels,
             scheduleTerm, attendance.map { it.course.term }.toSet(),
+            officialAgno = account.officialAgno?.takeIf { account.officialSummaryUpdatedAt != null && it in 0.0..4.0 },
+            officialTermAverages = if (account.isDemo) emptyMap() else terms.mapNotNull { term ->
+                term.officialDno?.takeIf { it in 0.0..4.0 }?.let { term.termKey to it }
+            }.toMap(),
         ),
         account.toStatus(),
         account.localAveragesJson?.let { Json.decodeFromString<LocalAverages>(it) } ?: LocalAverages(),
+        AnnouncementFeed(announcements.map(AnnouncementEntity::toAnnouncement)
+            .sortedWith(compareByDescending<Announcement> { it.publishedAtEpochMillis }.thenBy { it.externalKey }),
+            account.lastAnnouncementsSyncAt),
+        officialAgnoSyncedAt = account.officialSummaryUpdatedAt,
     )
 }
 

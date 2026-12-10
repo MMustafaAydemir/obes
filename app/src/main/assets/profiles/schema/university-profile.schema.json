@@ -13,6 +13,112 @@
     "sessionRefererPath": { "type": "string", "pattern": "^/(?!/)[^#]*$" },
     "requiredSessionCookies": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
     "diagnosticPaths": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^/(?!/)[^#]*$" } },
+    "announcements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "shellPath",
+        "menuSelector",
+        "frameSelector",
+        "selectors",
+        "datePatterns",
+        "zoneId"
+      ],
+      "properties": {
+        "shellPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^/(?!/)[^#]*$"
+        },
+        "menuSelector": {
+          "type": "string",
+          "minLength": 1
+        },
+        "frameSelector": {
+          "type": "string",
+          "minLength": 1
+        },
+        "emptyNoticePattern": {"type": "string", "minLength": 1},
+        "zoneId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "selectors": {
+          "type": "object",
+          "required": [
+            "list",
+            "row",
+            "title",
+            "detail",
+            "form",
+            "fields"
+          ],
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "candidatePaths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^/(?!/)[^#]*$"
+          }
+        },
+        "categoryLabels": {
+          "type": "object",
+          "propertyNames": { "enum": ["general", "faculty", "department"] },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "menuUrlFunctions": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$" }
+        },
+        "menuAttributes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "actionAttributes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "itemIdAttributes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "stableDetailQueryKeys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "privateQueryKeys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "datePatterns": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
     "nativeLogin": {
       "type": "object",
       "additionalProperties": false,
@@ -58,6 +164,7 @@
       "properties": {
         "path": { "type": "string", "pattern": "^/(?!/)[^#]*$" },
         "menu": { "$ref": "#/$defs/menu" },
+        "agnoRowsOldestFirst": { "type": "boolean" },
         "examStatistics": {
           "type": "object",
           "additionalProperties": false,

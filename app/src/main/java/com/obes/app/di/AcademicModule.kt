@@ -3,9 +3,11 @@ package com.obes.app.di
 import com.obes.app.data.academic.AcademicSyncRepository
 import com.obes.app.data.academic.BundledDemoAcademicSource
 import com.obes.app.data.academic.ProlizObsAcademicSource
+import com.obes.app.data.academic.ProlizAnnouncementSource
 import com.obes.app.data.academic.RoomAcademicCache
 import com.obes.app.domain.academic.AcademicRepository
 import com.obes.app.data.remote.reportSyncDiagnostic
+import com.obes.app.data.remote.reportAnnouncementDiagnostic
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -21,5 +23,7 @@ internal object AcademicModule {
         cache: RoomAcademicCache,
         remote: ProlizObsAcademicSource,
         demo: BundledDemoAcademicSource,
-    ): AcademicRepository = AcademicSyncRepository(cache, remote, demo, report = ::reportSyncDiagnostic)
+        announcements: ProlizAnnouncementSource,
+    ): AcademicRepository = AcademicSyncRepository(cache, remote, demo, report = ::reportSyncDiagnostic,
+        announcements = announcements, reportAnnouncements = ::reportAnnouncementDiagnostic)
 }

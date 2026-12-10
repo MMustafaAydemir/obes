@@ -28,6 +28,7 @@ class RoomLocalAveragesTest {
     private val enrollments = mutableMapOf<String, EnrollmentEntity>()
     private val grades = mutableMapOf<String, GradeEntity>()
     private val exams = mutableMapOf<Pair<String, String>, ExamEntity>()
+    private val announcements = mutableMapOf<Pair<String, String>, AnnouncementEntity>()
     private val diagnostics = mutableListOf<SyncDiagnostic>()
     private val labels = mapOf("fall" to "2025-2026 Güz", "spring" to "2025-2026 Bahar", "active" to "2026-2027 Güz")
     private val profiles = mockk<UniversityProfiles>()
@@ -41,6 +42,21 @@ class RoomLocalAveragesTest {
         every { reportSyncDiagnostic(capture(diagnostics)) } just Runs
         every { database.studentDataDao() } returns dao
         coEvery { dao.readAccount(any()) } answers { accounts[firstArg<String>()] }
+        coEvery { dao.readAnnouncements(any()) } answers {
+            val account = firstArg<String>()
+            announcements.values.filter { it.accountId == account }
+        }
+        coEvery { dao.upsertAnnouncements(any()) } answers {
+            firstArg<List<AnnouncementEntity>>().forEach { announcements[it.accountId to it.externalKey] = it }
+        }
+        coEvery { dao.markAnnouncementRead(any(), any()) } answers {
+            val key = firstArg<String>() to secondArg<String>()
+            announcements[key]?.let { announcements[key] = it.copy(isRead = true) }
+        }
+        coEvery { dao.deleteAnnouncementKeys(any(), any()) } answers {
+            val account = firstArg<String>()
+            secondArg<List<String>>().forEach { announcements.remove(account to it) }
+        }
         coEvery { dao.readSnapshot(any()) } answers { snapshot(firstArg()) }
         every { dao.observeSnapshot(any()) } answers {
             val id = firstArg<String>()
@@ -166,6 +182,18 @@ class RoomLocalAveragesTest {
     }
 
     @Test
+    fun `official term values survive grade-only syncs and stay within the account and term`() = runTest {
+        val cache = newCache()
+        val secondary = StudyAccount.Real(profile.id, AccountSlot.SECONDARY.accountId("fixture"))
+        val snapshot = AcademicSnapshot(termLabels = labels)
+        cache.commit(active, snapshot.copy(officialTermAverages = mapOf("fall" to 3.42)), 1, profile.grading)
+        cache.commit(secondary, snapshot.copy(officialTermAverages = mapOf("fall" to 2.25)), 2, profile.grading)
+        cache.commit(active, snapshot.copy(gradesOnly = true), 3, profile.grading)
+        assertEquals(mapOf("fall" to 3.42), newCache().observe(active).first().data.officialTermAverages)
+        assertEquals(mapOf("fall" to 2.25), newCache().observe(secondary).first().data.officialTermAverages)
+    }
+
+    @Test
     fun `opening an upgraded offline account backfills from saved letters exactly once`() = runTest {
         val id = active.localId
         accounts[id] = StudentAccountEntity(id, profile.id, false, officialAgno = 3.99)
@@ -221,12 +249,30 @@ class RoomLocalAveragesTest {
         assertEquals(before.data.courses.single().gradeUpdatedAt, cache.observe(active).first().data.courses.single().gradeUpdatedAt)
     }
 
+    @Test
+    fun `announcement refresh keeps read details and archived rows in only the matching account`() = runTest {
+        val cache = newCache()
+        val secondary = StudyAccount.Real(profile.id, AccountSlot.SECONDARY.accountId("fixture"))
+        val cached = Announcement("fallback:one", "Sentetik duyuru", content = "Sentetik ayrıntı", matchKey = "one")
+        val placeholder = Announcement("fallback:placeholder", "Genel duyuru bulunmamaktadır.")
+        cache.writeAnnouncements(active, listOf(cached, placeholder), 1L)
+        cache.writeAnnouncements(secondary, listOf(cached.copy(content = "Ayrı sentetik içerik")), 1L)
+        cache.markAnnouncementRead(active, cached.externalKey)
+        cache.writeAnnouncements(active, listOf(cached.copy(externalKey = "id:one", title = "Güncel başlık", content = null)), 2L)
+        cache.writeAnnouncements(active, emptyList(), 3L, profile.announcements!!.emptyNoticePattern!!.toRegex())
+        val primary = cache.observe(active).first().announcements
+        assertEquals(3L, primary.lastSuccessAt)
+        assertEquals(cached.copy(title = "Güncel başlık", isRead = true), primary.items.single())
+        assertEquals(cached.copy(content = "Ayrı sentetik içerik"), cache.observe(secondary).first().announcements.items.single())
+        assertTrue(cache.observe(demo).first().announcements.items.isEmpty())
+    }
+
     private fun snapshot(id: String): AccountSnapshot? = accounts[id]?.let { account ->
         AccountSnapshot(account, terms.values.filter { it.accountId == id }, enrollments.values.filter { it.accountId == id }
             .map { enrollment ->
                 EnrollmentSnapshot(enrollment, grades[enrollment.id], exams.values.filter { it.enrollmentId == enrollment.id },
                     emptyList(), emptyList())
-            })
+            }, announcements.values.filter { it.accountId == id })
     }
 
     private fun newCache() = RoomAcademicCache(database, profiles)

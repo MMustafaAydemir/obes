@@ -80,6 +80,8 @@ data class AcademicSnapshot(
     val scheduleTerm: String? = null,
     val attendanceTerms: Set<String> = emptySet(),
     val gradesOnly: Boolean = false,
+    val officialAgno: Double? = null,
+    val officialTermAverages: Map<String, Double> = emptyMap(),
 )
 
 data class GradeChange(

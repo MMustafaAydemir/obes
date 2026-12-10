@@ -9,6 +9,8 @@ data class AccountSnapshot(
     val terms: List<AcademicTermEntity>,
     @Relation(entity = EnrollmentEntity::class, parentColumn = "id", entityColumn = "accountId")
     val enrollments: List<EnrollmentSnapshot>,
+    @Relation(parentColumn = "id", entityColumn = "accountId")
+    val announcements: List<AnnouncementEntity> = emptyList(),
 )
 
 data class EnrollmentSnapshot(

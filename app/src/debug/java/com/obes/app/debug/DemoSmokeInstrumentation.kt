@@ -20,6 +20,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.lifecycle.ViewModelProvider
 import com.obes.app.MainActivity
+import com.obes.app.domain.academic.AcademicPeriod
 import com.obes.app.data.remote.ProlizDirectLoginClient
 import com.obes.app.domain.academic.AccountSlot
 import com.obes.app.domain.academic.PublishedExam
@@ -50,10 +51,20 @@ class DemoSmokeInstrumentation : Instrumentation() {
     private lateinit var activity: Activity
     private lateinit var automation: UiAutomation
     private var flow: String? = null
+    private var expectedAgno: Double? = null
+    private var expectedYear: String? = null
+    private var expectedDno: Double? = null
+    private var expectedTerm: String? = null
+    private var expectedUpdateVersion: String? = null
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         flow = arguments?.getString("flow")
+        expectedAgno = arguments?.getString("expectedAgno")?.toDoubleOrNull()
+        expectedYear = arguments?.getString("expectedYear")
+        expectedDno = arguments?.getString("expectedDno")?.toDoubleOrNull()
+        expectedTerm = arguments?.getString("expectedTerm")
+        expectedUpdateVersion = arguments?.getString("expectedUpdateVersion")
         start()
     }
 
@@ -62,7 +73,7 @@ class DemoSmokeInstrumentation : Instrumentation() {
         result.putInt("obesPid", android.os.Process.myPid())
         val status = try {
             automation = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
-            if (flow == "exam-averages" || flow == "live-exam-averages") {
+            if (flow in setOf("exam-averages", "live-exam-averages", "announcements", "live-announcements", "workspace", "secondary-login", "publication-images")) {
                 automation.serviceInfo = automation.serviceInfo.apply {
                     flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                 }
@@ -74,9 +85,16 @@ class DemoSmokeInstrumentation : Instrumentation() {
                     "Native giriş ekranı, parola kontrolü, varsayılan kapalı onay, canlı güvenlik görseli ve WebView ile Demo seçenekleri doğrulandı."
                 }
                 "live-agno" -> exerciseLiveAgno()
+                "verify-official-agno" -> verifyOfficialAgno()
+                "verify-official-dno" -> verifyOfficialDno()
                 "exam-averages" -> exerciseExamAverages()
                 "live-exam-averages" -> exerciseLiveExamAverages()
+                "announcements" -> exerciseDemoAnnouncements()
+                "live-announcements" -> exerciseLiveAnnouncements()
+                "check-update" -> exerciseUpdateCheck()
+                "verify-update-archive" -> verifyUpdateArchive()
                 "workspace" -> exerciseWorkspace()
+                "publication-images" -> exercisePublicationImages()
                 "secondary-login" -> exerciseWorkspace(checkLogin = true)
                 "secondary-captcha" -> exerciseSecondaryCaptcha()
                 "startup" -> runBlocking {
@@ -93,10 +111,143 @@ class DemoSmokeInstrumentation : Instrumentation() {
             result.putString("stream", "$report\n")
             Activity.RESULT_OK
         } catch (failure: Exception) {
-            result.putString("stream", "OBES cihaz testi başarısız: ${failure.message}\n")
+            val detail = if (flow == "live-announcements") failure.javaClass.simpleName else failure.message
+            result.putString("stream", "OBES cihaz testi başarısız: $detail\n")
             Activity.RESULT_CANCELED
         }
         finish(status, result)
+    }
+
+    private fun exerciseDemoAnnouncements(): String = runBlocking {
+        lateinit var model: ObesViewModel
+        runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+        val starting = checkNotNull(withTimeoutOrNull(10_000) { model.state.first { it.ready } })
+        val wasDemo = starting.preferences.active is StudyAccount.Demo
+        if (!wasDemo) runOnMainSync { model.enterDemo() }
+        try {
+            check(withTimeoutOrNull(12_000) {
+                model.state.first { it.preferences.active is StudyAccount.Demo && it.cached.announcements.items.size == 3 }
+            } != null) { "Sentetik duyurular yüklenemedi." }
+            runOnMainSync { model.setTheme(ThemeMode.AMOLED) }
+            check(withTimeoutOrNull(8_000) { model.state.first { it.preferences.theme == ThemeMode.AMOLED } } != null)
+            checkAcademicTabs()
+            check(findPrefix("Bölüm değiştir") == null)
+            check(find("Ayarlar") != null && find("Ayarlar sekmesi") == null)
+            click("Duyurular sekmesi")
+            val list = checkNotNull(withTimeoutOrNull(8_000) { model.state.first { it.controls.tab == ObesTab.ANNOUNCEMENTS } })
+            val items = list.cached.announcements.items
+            val item = items.firstOrNull { !it.isRead } ?: items.first()
+            check(capture("announcements-amoled") > 0.20) { "AMOLED duyuru ekranında siyah arka plan doğrulanamadı." }
+            click(scrollTo(item.title), "sentetik duyuru")
+            await("duyuru ayrıntısı") { find("Kapat")?.takeIf { find(checkNotNull(item.content)) != null } }
+            check(withTimeoutOrNull(8_000) {
+                model.state.first { it.cached.announcements.items.any { it.externalKey == item.externalKey && it.isRead } }
+            } != null) { "Duyurunun okundu bilgisi Room'a yazılmadı." }
+            click("Kapat")
+            click("Ayarlar")
+            await("dişliden açılan Ayarlar") { find("Görünüm") }
+            "USB Demo Duyurular: beş sekme, Ayarlar dişlisi, AMOLED, ayrıntı ve Room okundu durumu doğrulandı."
+        } finally {
+            runOnMainSync {
+                model.closeAnnouncement()
+                model.setTheme(starting.preferences.theme)
+                model.selectTab(starting.controls.tab)
+                if (!wasDemo) model.exitDemo()
+            }
+            if (!wasDemo) withTimeoutOrNull(10_000) { model.state.first { it.preferences.active !is StudyAccount.Demo } }
+        }
+    }
+
+    private fun exerciseLiveAnnouncements(): String = runBlocking {
+        lateinit var model: ObesViewModel
+        runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+        val starting = checkNotNull(withTimeoutOrNull(10_000) { model.state.first { it.ready } })
+        val slots = mutableListOf<String>()
+        try {
+            for (slot in AccountSlot.entries) {
+                val account = starting.preferences.account(slot)
+                if (account == null) {
+                    slots += "${slot.name}: kayıtlı OBS oturumu yok."
+                    continue
+                }
+                if (model.state.value.preferences.active != account) runOnMainSync { model.openNotificationGrades(slot) }
+                val active = checkNotNull(withTimeoutOrNull(12_000) {
+                    model.state.first { it.preferences.active == account && it.cached.sync.session != SessionStatus.UNKNOWN }
+                })
+                if (active.cached.sync.session == SessionStatus.EXPIRED) {
+                    slots += "${slot.name}: OBS oturumu yenilenmeli."
+                    continue
+                }
+                val previous = active.cached.announcements.lastSuccessAt
+                click("Duyurular sekmesi")
+                check(withTimeoutOrNull(10_000) { model.state.first { it.controls.tab == ObesTab.ANNOUNCEMENTS } } != null)
+                withTimeoutOrNull(30_000) { model.state.first { !it.busy } }
+                val cooldown = model.state.value.cached.sync.remainingCooldown(System.currentTimeMillis())
+                if (cooldown > 0) kotlinx.coroutines.delay(cooldown + 100)
+                click("Yenile")
+                val settled = withTimeoutOrNull(55_000) {
+                    model.state.first { !it.busy && (it.cached.announcements.lastSuccessAt != previous ||
+                        it.cached.sync.session == SessionStatus.EXPIRED || model.announcementsNotice.value != null) }
+                } ?: model.state.value
+                val fresh = settled.cached.announcements.lastSuccessAt != previous
+                val items = settled.cached.announcements.items
+                val freshKeys = model.liveAnnouncementKeys.value?.takeIf { it.first == account }?.second.orEmpty()
+                val candidates = items.filter { it.externalKey in freshKeys }.sortedBy {
+                    when (it.category) {
+                        "Bölüm Duyuruları" -> 0
+                        "Fakülte Duyuruları" -> 1
+                        "Genel Duyurular" -> 2
+                        else -> 3
+                    }
+                }
+                var rendered = false
+                var seenCategory = "-"
+                val emptyShown = fresh && items.isEmpty() && runCatching {
+                    await("geçerli boş duyuru listesi") { find("Henüz duyuru bulunmuyor") }
+                }.isSuccess
+                for (item in candidates.take(4)) {
+                    val card = runCatching { scrollTo(item.title, safeDescription = "duyuru kartı") }.getOrNull() ?: continue
+                    click(card, "duyuru kartı")
+                    val detail = withTimeoutOrNull(20_000) {
+                        model.announcementDialog.first { it?.item?.externalKey == item.externalKey && !it.loading &&
+                            (it.item.content != null || it.notice != null || !it.item.hasDetail) }
+                    }
+                    rendered = detail?.item?.content?.let { content ->
+                        runCatching { await("canlı tam metin") {
+                            find(content)?.takeIf { find("Kapat") != null }
+                        } }.isSuccess
+                    } == true
+                    if (rendered) {
+                        rendered = withTimeoutOrNull(8_000) {
+                            model.state.first { snapshot ->
+                                snapshot.preferences.active == account && snapshot.cached.announcements.items.any {
+                                    it.externalKey == item.externalKey && it.isRead
+                                }
+                            }
+                        } != null
+                        seenCategory = when (detail?.item?.category) {
+                            "Genel Duyurular" -> "GENERAL"
+                            "Fakülte Duyuruları" -> "FACULTY"
+                            "Bölüm Duyuruları" -> "DEPARTMENT"
+                            else -> "UNKNOWN"
+                        }
+                    }
+                    runOnMainSync { model.closeAnnouncement() }
+                    if (rendered) break
+                }
+                slots += "${slot.name}: yenileme=$fresh canlı_aday=${candidates.size} önbellek=${items.size} " +
+                    "boş_durum=$emptyShown tam_metin_ve_okundu=$rendered kategori=$seenCategory."
+
+            }
+        } finally {
+            val original = starting.preferences.active as? StudyAccount.Real
+            if (original != null && model.state.value.preferences.active != original) {
+                runOnMainSync { model.openNotificationGrades(original.slot) }
+                withTimeoutOrNull(8_000) { model.state.first { it.preferences.active == original } }
+            }
+            runOnMainSync { model.closeAnnouncement(); model.selectTab(starting.controls.tab) }
+        }
+        slots.joinToString("\n")
     }
 
     private fun exerciseExamAverages(): String = runBlocking {
@@ -282,6 +433,103 @@ class DemoSmokeInstrumentation : Instrumentation() {
         results.joinToString("\n")
     }
 
+    private fun verifyOfficialDno(): String = runBlocking {
+        val expected = checkNotNull(expectedDno) { "Beklenen dönem ortalaması gerekli." }
+        val period = AcademicPeriod.parse("", checkNotNull(expectedTerm) { "Beklenen dönem gerekli." })
+        check(period.yearStart != null && period.season != 0) { "Geçerli bir dönem gerekli." }
+        lateinit var model: ObesViewModel
+        runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+        val initial = withTimeoutOrNull(10_000) { model.state.first { it.ready && !it.busy } }
+            ?: error("OBES hazırlanamadı.")
+        val account = initial.preferences.active as? StudyAccount.Real
+        check(account?.slot == AccountSlot.PRIMARY) { "Birincil OBS hesabı gerekli." }
+        runOnMainSync { model.selectTab(ObesTab.SUMMARY) }
+        val summary = withTimeoutOrNull(5_000) { model.state.first { it.controls.tab == ObesTab.SUMMARY } }
+            ?: error("Özet ekranı açılmadı.")
+        val cooldown = summary.cached.sync.remainingCooldown(System.currentTimeMillis())
+        if (cooldown > 0) kotlinx.coroutines.delay(cooldown + 100)
+        val started = System.currentTimeMillis()
+        runOnMainSync { model.refresh() }
+        val settled = withTimeoutOrNull(75_000) {
+            model.state.first {
+                it.preferences.active == account && !it.busy &&
+                    ((it.cached.sync.lastSuccessAt ?: 0L) >= started || it.cached.sync.session == SessionStatus.EXPIRED)
+            }
+        } ?: error("OBS yenilemesi tamamlanmadı.")
+        check(settled.cached.sync.session != SessionStatus.EXPIRED) { "OBS oturumunun süresi dolmuş." }
+        val term = checkNotNull(settled.latestGradedTerm)
+        val label = settled.cached.data.termLabels.getValue(term)
+        val actual = AcademicPeriod.parse(term, label)
+        check(actual.yearStart == period.yearStart && actual.season == period.season) { "Son dönem farklı." }
+        check(settled.officialTermAverage(term) == expected && settled.termAverage(term) == expected) {
+            "Son dönemin resmî ortalaması beklenen değerle eşleşmedi."
+        }
+
+        val expectedText = String.format(java.util.Locale.forLanguageTag("tr-TR"), "%.2f", expected)
+        try {
+            await("Özet ekranında resmî dönem ortalaması", timeoutMs = 8_000) {
+                find("Son Kesinleşen Dönem Ortalaması")?.takeIf {
+                    find(expectedText) != null && find("$label · Resmî transkript") != null
+                }
+            }
+            runOnMainSync {
+                model.selectTerm(term)
+                model.selectTab(ObesTab.GRADES)
+            }
+            await("Notlar ekranında resmî dönem ortalaması", timeoutMs = 8_000) {
+                find("Dönem Ortalaması")?.takeIf {
+                    find(expectedText) != null && find("Resmî transkript") != null
+                }
+            }
+        } finally {
+            runOnMainSync { model.selectTab(ObesTab.SUMMARY) }
+        }
+        "Birincil hesap OBS yenilemesi sonrası ${period.fallbackLabel} dönem ortalaması Özet ve Notlar ekranlarında $expectedText."
+    }
+
+    private fun verifyOfficialAgno(): String = runBlocking {
+        val expected = checkNotNull(expectedAgno) { "Beklenen AGNO değeri gerekli." }
+        lateinit var model: ObesViewModel
+        runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+        val initial = withTimeoutOrNull(10_000) { model.state.first { it.ready && !it.busy } }
+            ?: error("OBES hazırlanamadı.")
+        val account = initial.preferences.active as? StudyAccount.Real
+        check(account?.slot == AccountSlot.PRIMARY) { "Birincil OBS hesabını açın." }
+        val started = System.currentTimeMillis()
+        runOnMainSync { model.selectTab(ObesTab.SUMMARY) }
+        withTimeoutOrNull(5_000) { model.state.first { it.controls.tab == ObesTab.SUMMARY } }
+        runOnMainSync { model.refresh() }
+        val settled = withTimeoutOrNull(75_000) {
+            model.state.first {
+                it.preferences.active == account && !it.busy && (
+                    (it.cached.officialAgnoSyncedAt ?: 0L) >= started ||
+                        (it.cached.sync.lastSuccessAt ?: 0L) >= started ||
+                        it.cached.sync.session == SessionStatus.EXPIRED ||
+                        (it.cached.sync.manualRetryAt ?: 0L) > started
+                )
+            }
+        } ?: error("OBS yenilemesi tamamlanmadı.")
+        check(settled.cached.sync.session != SessionStatus.EXPIRED) { "OBS oturumunun süresi dolmuş." }
+        check((settled.cached.officialAgnoSyncedAt ?: 0L) >= started) { "Yenilemede resmî AGNO alınamadı." }
+        check(settled.displayAgno == expected) { "Birincil hesapta OBS AGNO beklenen değerden farklı." }
+        val year = expectedYear
+        if (year != null) {
+            check(settled.latestGradedYear == year && settled.officialAgnoAcademicYear == year && settled.yearAverage(year) == expected) {
+                "Birincil hesabın yıl ortalaması beklenen resmî değerle eşleşmedi."
+            }
+        }
+        val expectedText = String.format(java.util.Locale.forLanguageTag("tr-TR"), "%.2f", expected)
+        val visible = withTimeoutOrNull(4_000) {
+            while (find("Resmî OBS ortalaması") == null || find(expectedText) == null ||
+                (year != null && (find("$year · Resmî OBS") == null ||
+                    appNodes().count { it.text?.toString() == expectedText } < 2))) kotlinx.coroutines.delay(100)
+            true
+        } == true
+        val metric = if (year == null) "AGNO" else "$year yıl ortalaması ve AGNO"
+        if (visible) "Birincil hesapta $metric Özet ekranında $expectedText olarak doğrulandı."
+        else "Birincil hesapta $metric cihazdaki Özet ekranı verisinde $expectedText olarak doğrulandı."
+    }
+
     private fun exerciseLiveAgno(): String {
         val canReadWindow = runCatching {
             await("OBES ana ekranı", timeoutMs = 8_000) { find("Özet sekmesi") ?: find("Demo Modu ile İncele") }
@@ -328,20 +576,112 @@ class DemoSmokeInstrumentation : Instrumentation() {
         else "Ekran ağacı erişilemedi; Yenile eylemi tamamlandı ve yerel AGNO alanı boş."
     }
 
-    private fun exerciseWorkspace(checkLogin: Boolean = false): String {
-        await("Bölüm geçişi") { find("Özet sekmesi") ?: find("Öğrenci Bilgi Sistemi") }
-        if (find("Demo Modu") != null) {
-            click("Ayarlar sekmesi")
-            click(scrollTo("Demo Modunu Kapat"), "Demo Modunu Kapat")
-        } else if (find("Birincil Bölüme Dön") != null) {
-            click("Birincil Bölüme Dön")
+    private fun exerciseUpdateCheck(): String {
+        await("OBES hesabı") { find("Ayarlar") }
+        click("Ayarlar")
+        click(scrollTo("Güncelleştirmeleri denetle"), "Güncelleştirmeleri denetle")
+        await<AccessibilityNodeInfo>("GitHub sürüm sonucu", timeoutMs = 25_000) {
+            find("En güncel sürümdesiniz.")
         }
-        val target = find("İkincil Bölüm sekmesi") ?: scrollTo("İkincil Bölüm")
-        click(target, "İkincil Bölüm")
+        return "Ayarlar ekranında canlı GitHub Releases denetimi En güncel sürümdesiniz sonucunu verdi."
+    }
+
+    private fun verifyUpdateArchive(): String {
+        val version = checkNotNull(expectedUpdateVersion)
+        val archive = targetContext.cacheDir.resolve("updates/test-candidate.apk")
+        try {
+            com.obes.app.data.update.verifyUpdateApk(targetContext, archive, version)
+            val rejected = runCatching {
+                com.obes.app.data.update.verifyUpdateApk(targetContext, archive, "0.0.0")
+            }.exceptionOrNull() as? com.obes.app.data.update.AppUpdateException
+            check(rejected?.reason == com.obes.app.data.update.AppUpdateError.INVALID_APK)
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                targetContext, "${targetContext.packageName}.updates", archive,
+            )
+            check(targetContext.contentResolver.openInputStream(uri)?.use { it.read() } == 'P'.code)
+            return "Yeni, aynı imzalı OBES APK’sı ve kurulum paylaşımı doğrulandı. Sürümü farklı gösterilen APK reddedildi."
+        } finally {
+            archive.delete()
+        }
+    }
+
+    private fun exercisePublicationImages(): String {
+        lateinit var model: ObesViewModel
+        runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+        val starting = runBlocking {
+            checkNotNull(withTimeoutOrNull(10_000) { model.state.first { it.ready && !it.busy } })
+        }
+        check(starting.preferences.active is StudyAccount.Real)
+        exerciseWorkspace()
+        runOnMainSync { model.enterDemo() }
+        try {
+            await<AccessibilityNodeInfo>("sentetik Demo") { find("Demo Modu") }
+            click("Özet sekmesi")
+            await<AccessibilityNodeInfo>("Demo özeti") { find("Genel Ortalama (AGNO)") }
+            capture("publication-demo-summary")
+            click("Notlar sekmesi")
+            await<AccessibilityNodeInfo>("Demo notları") { find("AGNO Simülatörü") }
+            capture("publication-demo-grades")
+            click("Program sekmesi")
+            click("Pazartesi")
+            await<AccessibilityNodeInfo>("Demo programı") { findPrefix("Derslik") }
+            capture("publication-demo-schedule")
+        } finally {
+            runOnMainSync { model.exitDemo() }
+            runBlocking {
+                checkNotNull(withTimeoutOrNull(8_000) { model.state.first { it.preferences.demoProfile == null } })
+            }
+        }
+        return "Sentetik Demo ekranları ve yalnızca bölüm seçicilerini içeren iki başlık hazır."
+    }
+
+    private fun exerciseWorkspace(checkLogin: Boolean = false): String {
+        await("Bölüm geçişi") { findPrefix("Bölüm değiştir") ?: find("Demo Modu") }
+        if (find("Demo Modu") != null) {
+            click("Ayarlar")
+            click(scrollTo("Demo Modunu Kapat"), "Demo Modunu Kapat")
+        }
+
+        fun workspaceButton(section: String) = await("$section menü düğmesi") {
+            find("Bölüm değiştir, $section")
+        }
+
+        fun openSection(current: String, destination: String) {
+            click(workspaceButton(current), "Bölüm değiştir")
+            await("iki bölüm seçeneği") {
+                find("Birincil Bölüm")?.takeIf { find("İkincil Bölüm") != null }
+            }
+            click(destination)
+            workspaceButton(destination)
+        }
+
+        await("bölüm menüsü") { findPrefix("Bölüm değiştir") }
+        if (find("Bölüm değiştir, İkincil Bölüm") != null) openSection("İkincil Bölüm", "Birincil Bölüm")
+        lateinit var model: ObesViewModel
+        runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+        val accounts = model.state.value.preferences
+        val primaryAccount = accounts.account(AccountSlot.PRIMARY)
+        val secondaryAccount = accounts.account(AccountSlot.SECONDARY)
+        val primaryScreen = if (primaryAccount == null) "Öğrenci Bilgi Sistemi" else "Özet sekmesi"
+        val primary = await("birincil bölüm") { find(primaryScreen) }
+        if (primaryAccount != null) {
+            checkAcademicTabs()
+            val menuBounds = Rect().also(workspaceButton("Birincil Bölüm")::getBoundsInScreen)
+            val summaryBounds = Rect().also(primary::getBoundsInScreen)
+            val settingsBounds = Rect().also(checkNotNull(find("Ayarlar"))::getBoundsInScreen)
+            check(menuBounds.bottom < summaryBounds.top && menuBounds.centerX() > settingsBounds.centerX()) {
+                "Bölüm menüsü sağ üstte görünmüyor."
+            }
+            trace("Sağ üst bölüm menüsü ve beş alt sekme doğrulandı.")
+        }
+
+        openSection("Birincil Bölüm", "İkincil Bölüm")
+        val needsLogin = secondaryAccount == null
+        await<AccessibilityNodeInfo>("ikincil bölüm") { find(if (needsLogin) "Öğrenci Bilgi Sistemi" else "Özet sekmesi") }
+        check(model.state.value.preferences.active == secondaryAccount)
+        trace(if (needsLogin) "İkincil Bölüm giriş ekranı açıldı." else "Kayıtlı İkincil Bölüm hesabı açıldı.")
         if (checkLogin) {
-            await("İkincil Bölüm giriş formu") { find("Öğrenci Bilgi Sistemi") }
-            lateinit var model: ObesViewModel
-            runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+            check(needsLogin) { "İkincil hesap zaten açık." }
             val challenge = runBlocking {
                 withTimeoutOrNull(20_000) {
                     model.nativeLogin.first { it.target?.slot == AccountSlot.SECONDARY && (it.image != null || it.error != null) }
@@ -354,15 +694,28 @@ class DemoSmokeInstrumentation : Instrumentation() {
             fillLoginField("Parola", "fixture-password", AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             fillLoginField("Görseldeki güvenlik kodu", "1234", AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             check(loginButton().isEnabled) { "Tamamlanan ikincil giriş formunda düğme etkinleşmedi." }
-            scrollTo("Birincil Bölüme Dön", AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        } else if (!needsLogin) {
+            checkAcademicTabs()
+            if (flow == "publication-images") capturePublicationHeader("secondary", workspaceButton("İkincil Bölüm"))
         }
-        click("Birincil Bölüme Dön")
-        await("Birincil Bölüm") {
-            if (find("Birincil Bölüme Dön") != null) null else find("Özet sekmesi") ?: find("Öğrenci Bilgi Sistemi")
+
+        openSection("İkincil Bölüm", "Birincil Bölüm")
+        await<AccessibilityNodeInfo>("birincil bölüme dönüş") { find(primaryScreen) }
+        check(model.state.value.preferences.active == primaryAccount)
+        check(model.state.value.preferences.account(AccountSlot.SECONDARY) == secondaryAccount)
+        if (flow == "publication-images") capturePublicationHeader("primary", workspaceButton("Birincil Bölüm"))
+        return when {
+            checkLogin -> "Sağ üst menüden İkincil Bölüm girişi, otomatik güvenlik görseli, giriş düğmesi ve Birincil Bölüme dönüş doğrulandı."
+            needsLogin -> "Sağ üst menüden İkincil Bölüm giriş ekranına geçiş ve Birincil Bölüme dönüş doğrulandı."
+            else -> "Sağ üst menüden iki açık hesap arasında geçiş ve beş alt sekme doğrulandı."
         }
-        return if (checkLogin) {
-            "İkincil giriş ekranı, otomatik güvenlik görseli, giriş düğmesinin boş/dolu form durumları ve Birincil Bölüme dönüş doğrulandı."
-        } else "İkincil Bölüm açıldı ve Birincil Bölüme dönüş doğrulandı."
+    }
+
+    private fun checkAcademicTabs() {
+        listOf("Özet", "Notlar", "Program", "Devamsızlık", "Duyurular").forEach {
+            await<AccessibilityNodeInfo>("alt gezinme") { find("$it sekmesi") }
+        }
+        check(find("İkincil Bölüm sekmesi") == null)
     }
 
     private fun loginButton(): AccessibilityNodeInfo {
@@ -399,10 +752,10 @@ class DemoSmokeInstrumentation : Instrumentation() {
     }
 
     private fun exerciseNativeLogin() {
-        await { find("Parola") ?: find("Ayarlar sekmesi") }
-        val openedFromSettings = find("Ayarlar sekmesi") != null
+        await { find("Parola") ?: find("Ayarlar") }
+        val openedFromSettings = find("Ayarlar") != null
         if (openedFromSettings) {
-            click("Ayarlar sekmesi")
+            click("Ayarlar")
             click(scrollTo("Giriş ekranını aç"), "Giriş ekranını aç")
         }
         await("kullanıcı adı alanı") { find("Öğrenci numarası / Kullanıcı adı") }
@@ -425,7 +778,7 @@ class DemoSmokeInstrumentation : Instrumentation() {
             entry.contentDescription?.toString() == "Demo Modu ile İncele") {
             click(entry)
         } else {
-            click("Ayarlar sekmesi")
+            click("Ayarlar")
             click("Demo Modunu Kapat")
             click("Demo Modu ile İncele")
         }
@@ -460,7 +813,7 @@ class DemoSmokeInstrumentation : Instrumentation() {
         await("Devamsızlık dersi") { find("Matematik Temelleri") }
         capture("attendance")
 
-        click("Ayarlar sekmesi")
+        click("Ayarlar")
         await("Ayarlar görünümü") { find("Görünüm") }
         val currentTheme = await("yerel tema tercihi") { activeTheme() }
         click("Tema seç")
@@ -613,7 +966,19 @@ class DemoSmokeInstrumentation : Instrumentation() {
         error("Beklenen OBES ekran durumu görülmedi ($label).")
     }
 
-    private fun capture(name: String): Double {
+    private fun capturePublicationHeader(name: String, switcher: AccessibilityNodeInfo) {
+        val button = Rect().also(switcher::getBoundsInScreen)
+        val appBar = Rect()
+        runOnMainSync {
+            val decor = activity.window.decorView
+            val origin = IntArray(2)
+            decor.getLocationOnScreen(origin)
+            appBar.set(0, button.top - origin[1], decor.width, button.bottom - origin[1])
+        }
+        capture("publication-$name", appBar)
+    }
+
+    private fun capture(name: String, source: Rect? = null): Double {
         waitForIdleSync()
         val completion = CountDownLatch(1)
         lateinit var bitmap: Bitmap
@@ -622,8 +987,8 @@ class DemoSmokeInstrumentation : Instrumentation() {
             val window = activity.window
             val decor = window.decorView
             check(decor.hasWindowFocus()) { "OBES penceresi odakta değil." }
-            bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-            PixelCopy.request(window, bitmap, { result ->
+            bitmap = Bitmap.createBitmap(source?.width() ?: decor.width, source?.height() ?: decor.height, Bitmap.Config.ARGB_8888)
+            PixelCopy.request(window, source, bitmap, { result ->
                 copied = result == PixelCopy.SUCCESS
                 completion.countDown()
             }, Handler(Looper.getMainLooper()))

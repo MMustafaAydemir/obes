@@ -36,7 +36,15 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 enum class ObesTab(val label: String) {
-    SUMMARY("Özet"), GRADES("Notlar"), SCHEDULE("Program"), ATTENDANCE("Devamsızlık"), SETTINGS("Ayarlar"),
+    SUMMARY("Özet"), GRADES("Notlar"), SCHEDULE("Program"), ATTENDANCE("Devamsızlık"), ANNOUNCEMENTS("Duyurular"), SETTINGS("Ayarlar"),
+}
+
+internal data class AnnouncementDialogUi(val item: Announcement, val loading: Boolean, val notice: String?)
+
+private data class AnnouncementSelection(
+    val account: StudyAccount, val externalKey: String, val loading: Boolean = false, val notice: String? = null,
+) {
+    fun matches(state: ObesUiState) = state.preferences.active == account && state.controls.tab == ObesTab.ANNOUNCEMENTS
 }
 
 data class AcademicControls(
@@ -56,10 +64,41 @@ data class ObesUiState(
     val busy: Boolean = false,
 ) {
     val averages get() = cached.averages[controls.basis]
+    val usesOfficialAgno get() = preferences.active is StudyAccount.Real && profile?.pages?.containsKey("officialAgno") == true
+    val displayAgno get() = if (usesOfficialAgno) cached.data.officialAgno else averages.overall
+    internal val officialAgnoAcademicYear: String?
+        get() {
+            if (!usesOfficialAgno || displayAgno == null) return null
+            val grading = profile?.grading ?: return null
+            val labels = cached.data.termLabels
+            val gradedYears = cached.data.courses.asSequence()
+                .filter { grading.points(it.grade?.letter) != null }
+                .map { AcademicPeriod.parse(it.id.term, labels[it.id.term].orEmpty()).academicYear }
+                .distinct().toList()
+            val year = gradedYears.singleOrNull() ?: return null
+            // A cumulative OBS value can represent a completed year when the grade history covers only that year.
+            val currentYear = cached.data.scheduleTerm?.let { AcademicPeriod.parse(it, labels[it].orEmpty()).academicYear }
+            return year.takeIf { currentYear != null && currentYear > it }
+        }
+    internal fun yearAverage(year: String?): Double? =
+        if (year != null && year == officialAgnoAcademicYear) displayAgno else averages.years[year]
     internal val termsNewestFirst: List<AcademicPeriod> get() = cached.data.termLabels
         .map { (key, label) -> AcademicPeriod.parse(key, label) }.sortedWith(AcademicPeriod.chronological.reversed())
-    internal val latestGradedTerm get() = termsNewestFirst.firstOrNull { averages.terms[it.key] != null }?.key
-    internal val latestGradedYear get() = averages.years.keys.filter { averages.years[it] != null }.maxOrNull()
+    internal fun officialTermAverage(term: String?): Double? = cached.data.officialTermAverages[term]
+    internal fun termAverage(term: String?): Double? = officialTermAverage(term) ?: averages.terms[term]
+    internal fun termAverageSource(term: String?): String? = when {
+        officialTermAverage(term) != null -> "Resmî transkript"
+        termAverage(term) != null && preferences.active is StudyAccount.Real -> "OBES hesabı"
+        else -> null
+    }
+    internal val latestGradedTerm: String?
+        get() {
+            val terms = termsNewestFirst
+            return terms.firstOrNull { officialTermAverage(it.key) != null }?.key
+                ?: terms.firstOrNull { averages.terms[it.key] != null }?.key
+        }
+    internal val latestGradedYear get() = officialAgnoAcademicYear
+        ?: averages.years.keys.filter { averages.years[it] != null }.maxOrNull()
     val profile: UniversityProfile? get() = profiles.find { it.id == (preferences.active?.profileId ?: preferences.loginProfile) }
         ?: profiles.firstOrNull()
     val loginProfile: UniversityProfile? get() = profiles.find { it.id == preferences.loginProfile } ?: profile
@@ -146,6 +185,12 @@ class ObesViewModel @Inject constructor(
     private var quickJob: Job? = null
     private val examRequest = MutableStateFlow<ExamRequest?>(null)
     private var examJob: Job? = null
+    private val announcementSelection = MutableStateFlow<AnnouncementSelection?>(null)
+    private var announcementJob: Job? = null
+    private val attemptedAnnouncements = mutableSetOf<StudyAccount.Real>()
+    private val announcementNotice = MutableStateFlow<Pair<StudyAccount, String>?>(null)
+    private val lastAnnouncementSync = MutableStateFlow<Pair<StudyAccount, Set<String>>?>(null)
+    internal val liveAnnouncementKeys = lastAnnouncementSync.asStateFlow()
     private val stored = preferences.data.catch { error ->
         if (error is IOException) emit(LocalPreferences()) else throw error
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -176,10 +221,21 @@ class ObesViewModel @Inject constructor(
             state.cached.sync.session == SessionStatus.EXPIRED, request.loading, request.notice, request.connectionError)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    internal val announcementDialog = combine(state, announcementSelection) { state, selection ->
+        if (selection == null || !selection.matches(state)) return@combine null
+        val item = state.cached.announcements.items.firstOrNull { it.externalKey == selection.externalKey } ?: return@combine null
+        AnnouncementDialogUi(item, selection.loading, selection.notice)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    internal val announcementsNotice = combine(state, announcementNotice) { state, notice ->
+        notice?.takeIf { it.first == state.preferences.active }?.second
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     init {
         viewModelScope.launch {
             state.collect { current ->
                 if (examRequest.value?.selection?.matches(current) == false) closeExam()
+                if (announcementSelection.value?.matches(current) == false) closeAnnouncement()
             }
         }
         viewModelScope.launch {
@@ -212,9 +268,9 @@ class ObesViewModel @Inject constructor(
         }
     }
 
-    fun toggleWorkspace() {
+    fun selectWorkspace(slot: AccountSlot) {
         val current = stored.value ?: return
-        val slot = if (current.activeSlot == AccountSlot.PRIMARY) AccountSlot.SECONDARY else AccountSlot.PRIMARY
+        if (current.activeSlot == slot) return
         perform("Bölüm açılamadı.") { changeWorkspace(slot) }
     }
 
@@ -235,6 +291,7 @@ class ObesViewModel @Inject constructor(
 
     fun selectTab(tab: ObesTab) {
         if (tab != ObesTab.GRADES) closeExam()
+        if (tab != ObesTab.ANNOUNCEMENTS) closeAnnouncement()
         updateControls { it.copy(tab = tab) }
     }
     fun selectTerm(term: String) {
@@ -271,6 +328,61 @@ class ObesViewModel @Inject constructor(
         examJob?.cancel()
         examJob = null
         examRequest.value = null
+    }
+
+    internal fun ensureAnnouncements() {
+        val current = state.value
+        val account = current.preferences.active as? StudyAccount.Real ?: return
+        if (current.busy || current.profile?.announcements == null || current.cached.announcements.lastSuccessAt != null ||
+            current.cached.sync.session == SessionStatus.EXPIRED || !attemptedAnnouncements.add(account)) return
+        refreshAnnouncements(manual = false)
+    }
+
+    internal fun openAnnouncement(externalKey: String, online: Boolean) {
+        val current = state.value
+        val account = current.preferences.active ?: return
+        if (current.controls.tab != ObesTab.ANNOUNCEMENTS) return
+        val item = current.cached.announcements.items.firstOrNull { it.externalKey == externalKey } ?: return
+        closeAnnouncement()
+        val real = account as? StudyAccount.Real
+        val profile = current.profile
+        val requiresDetail = item.content == null && item.hasDetail && real != null && profile != null
+        val load = requiresDetail && online && current.cached.sync.session != SessionStatus.EXPIRED
+        val notice = when {
+            !requiresDetail || load -> null
+            current.cached.sync.session == SessionStatus.EXPIRED -> "Ayrıntıyı görmek için OBS oturumunu yenileyin."
+            else -> "Ayrıntı çevrimdışı kullanılamıyor."
+        }
+        val selection = AnnouncementSelection(account, externalKey, loading = load, notice = notice)
+        announcementSelection.value = selection
+        viewModelScope.launch {
+            try {
+                repository.markAnnouncementRead(account, externalKey)
+            } catch (_: IOException) {
+                if (announcementSelection.value === selection) messages.tryEmit(ObesEvent.Message("Okundu bilgisi kaydedilemedi."))
+            }
+        }
+        if (load) announcementJob = viewModelScope.launch {
+            val result = try {
+                repository.loadAnnouncementDetail(real, profile, externalKey)
+            } catch (_: IOException) {
+                SyncResult.Unavailable(SyncErrorCode.NETWORK_IO)
+            }
+            if (announcementSelection.value !== selection || stored.value?.active != account) return@launch
+            val feedback = when (result) {
+                is SyncResult.Updated -> null
+                SyncResult.SessionExpired -> "Ayrıntıyı görmek için OBS oturumunu yenileyin."
+                SyncResult.InProgress -> "Eşitleme sürüyor. Ayrıntıyı tekrar açın."
+                else -> "Duyuru ayrıntısı şu anda alınamadı."
+            }
+            announcementSelection.value = selection.copy(loading = false, notice = feedback)
+        }
+    }
+
+    internal fun closeAnnouncement() {
+        announcementJob?.cancel()
+        announcementJob = null
+        announcementSelection.value = null
     }
 
     private fun loadExamAverage(selection: ExamSelection, force: Boolean, retry: Boolean = false) {
@@ -518,7 +630,33 @@ class ObesViewModel @Inject constructor(
         withContext(NonCancellable) { runCatching { cookies.open(profile, account.localId).clearSession() } }
     }
 
-    fun refresh() = perform("Veriler yenilenemedi.") {
+    fun refresh() {
+        if (state.value.controls.tab == ObesTab.ANNOUNCEMENTS) refreshAnnouncements(manual = true)
+        else refreshAcademics()
+    }
+
+    private fun refreshAnnouncements(manual: Boolean) = perform("Duyurular yenilenemedi.") {
+        val profile = state.value.profile ?: return@perform
+        val account = state.value.preferences.active ?: return@perform
+        announcementNotice.value = null
+        lastAnnouncementSync.value = null
+        if (account is StudyAccount.Demo) {
+            repository.enableDemo(profile)
+            return@perform
+        }
+        if (account is StudyAccount.Real) {
+            val result = repository.refreshAnnouncements(account, profile, manual)
+            if (stored.value?.active != account) return@perform
+            when (result) {
+                SyncResult.SessionExpired -> if (manual) openQuickReAuth(account, profile)
+                is SyncResult.Unavailable -> announcementNotice.value = account to "Duyurular şu anda yenilenemedi."
+                is SyncResult.Updated -> lastAnnouncementSync.value = account to result.announcementKeys
+                else -> if (manual) notifySync(result)
+            }
+        }
+    }
+
+    private fun refreshAcademics() = perform("Veriler yenilenemedi.") {
         val profile = state.value.profile ?: return@perform
         when (val account = state.value.preferences.active) {
             is StudyAccount.Real -> {
@@ -701,6 +839,7 @@ class ObesViewModel @Inject constructor(
     fun clearCache() = perform("Önbellek temizlenemedi.") {
         val scope = state.value.preferences.active ?: return@perform
         closeExam()
+        closeAnnouncement()
         repository.clearCache(scope)
         resetPredictions()
         messages.emit(ObesEvent.Message("Seçili hesabın önbelleği temizlendi."))

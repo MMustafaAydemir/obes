@@ -19,6 +19,26 @@ interface StudentDataDao {
     @Query("SELECT * FROM student_accounts WHERE id = :accountId")
     suspend fun readAccount(accountId: String): StudentAccountEntity?
 
+    @Query("SELECT * FROM announcements WHERE accountId = :accountId")
+    suspend fun readAnnouncements(accountId: String): List<AnnouncementEntity>
+
+    @Query("SELECT * FROM announcements WHERE accountId = :accountId AND externalKey = :externalKey")
+    suspend fun readAnnouncement(accountId: String, externalKey: String): AnnouncementEntity?
+
+    @Query("UPDATE announcements SET isRead = 1 WHERE accountId = :accountId AND externalKey = :externalKey")
+    suspend fun markAnnouncementRead(accountId: String, externalKey: String)
+
+    @Query("UPDATE announcements SET content = :content, linksJson = :linksJson WHERE accountId = :accountId AND externalKey = :externalKey")
+    suspend fun storeAnnouncementDetail(accountId: String, externalKey: String, content: String, linksJson: String): Int
+
+    @Query("DELETE FROM announcements WHERE accountId = :accountId")
+    suspend fun deleteAnnouncements(accountId: String)
+
+    @Query("DELETE FROM announcements WHERE accountId = :accountId AND externalKey IN (:keys)")
+    suspend fun deleteAnnouncementKeys(accountId: String, keys: List<String>)
+
+    @Upsert suspend fun upsertAnnouncements(announcements: List<AnnouncementEntity>)
+
     @Query("""
         SELECT * FROM enrollments
         WHERE accountId = :accountId AND termKey = :term AND courseCode = :courseCode
