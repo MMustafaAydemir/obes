@@ -84,7 +84,8 @@ internal class ExamStatisticsParser(private val rules: ObsExamStatistics?) {
         val matching = scopes.filter { scope ->
             val label = config.detailExamLabelSelector?.let(scope::selectFirst)?.text()
             val id = config.examIdAttribute?.let(scope::attr)?.takeIf(String::isNotBlank)
-            id == examId || label?.let(::examId) == examId || id?.let(::examId) == examId
+            id == examId || label?.let { sameExam(examId(it), examId) } == true ||
+                id?.let { sameExam(examId(it), examId) } == true
         }
         val scope = if (matching.isNotEmpty()) matching.singleOrNull()
             else document.takeIf { examScoped && scopes.isEmpty() }
@@ -94,24 +95,68 @@ internal class ExamStatisticsParser(private val rules: ObsExamStatistics?) {
             ?: participantAverage(scope ?: document, examId, scope != null, config)?.let { DetailAverage(it, computed = true) }
     }
 
-    fun sectionAverages(document: Element, requested: String): List<Double> {
-        val config = rules ?: return emptyList()
-        val averageSelector = config.detailKeyValueAverageSelector ?: return emptyList()
-        return config.detailSummaryTableSelector?.let(document::select).orEmpty().flatMap { table ->
-            var currentExam: String? = null
-            tableRows(table, allowSpans = true).mapNotNull { row ->
-                val label = row.childOrNull(0) ?: return@mapNotNull null
+    // Only statistics use these keys. The grade list and Room keep the original exam id.
+    private data class SectionKey(val type: String, val ordinal: Int?, val excused: Boolean)
+
+    private fun sectionKey(label: String): SectionKey? {
+        val title = label.clean().substringBefore('(').substringBefore("İlan Edildi").trim()
+        val mazeret = sectionTypes[PublishedExam.EXCUSED_MAKEUP]
+        val base = mazeret?.replace(title, " ")?.clean() ?: title
+        val excused = base != title
+        val ordinal = ordinalPattern.find(base)?.value?.toIntOrNull()
+        val type = sectionTypes.keys.firstOrNull { it == base }
+            ?: sectionTypes.filter { (key, pattern) ->
+                key != PublishedExam.EXCUSED_MAKEUP && pattern.containsMatchIn(base)
+            }.keys.singleOrNull()
+            ?: if (excused) PublishedExam.EXCUSED_MAKEUP else return null
+        return SectionKey(type, ordinal, excused)
+    }
+
+    private fun sameExam(first: String, second: String): Boolean {
+        if (first == second) return true
+        val key = sectionKey(first) ?: return false
+        return key == sectionKey(second)
+    }
+
+    private data class SectionCell(val number: Double?, val empty: Boolean)
+    data class SectionResult(val average: DetailAverage?, val availableTypes: Int, val unpublished: Boolean)
+
+    fun sectionResult(document: Element, requested: String): SectionResult? {
+        val config = rules ?: return null
+        val averageSelector = config.detailKeyValueAverageSelector ?: return null
+        val values = mutableMapOf<SectionKey, MutableList<SectionCell>>()
+        for (table in config.detailSummaryTableSelector?.let(document::select).orEmpty()) {
+            var current: SectionKey? = null
+            for (row in tableRows(table, allowSpans = true)) {
+                val label = row.childOrNull(0) ?: continue
+                if (row.childrenSize() > 2 || label.selectFirst("table") != null) continue
                 val value = row.childOrNull(1)
-                if (row.childrenSize() > 2 || label.selectFirst("table") != null) return@mapNotNull null
-                val heading = label.text().clean()
-                if (value == null || value.text().isBlank()) {
-                    val candidates = sectionTypes.filterValues { it.containsMatchIn(heading) }.keys
-                    if (candidates.isNotEmpty()) currentExam = candidates.singleOrNull()
+                if (label.`is`(averageSelector)) {
+                    val key = current ?: continue
+                    if (value != null && value.selectFirst("table") == null) {
+                        val number = average(value, bare = true)
+                        values.getValue(key).add(SectionCell(number, number == null && value.text().clean() in emptyMarkers))
+                    }
+                } else if (value == null || value.text().isBlank()) {
+                    current = sectionKey(label.text())
+                    // Count the heading even when OBS omitted its entire average row.
+                    current?.let { values.getOrPut(it) { mutableListOf() } }
                 }
-                value?.takeIf { currentExam == requested && label.`is`(averageSelector) && it.selectFirst("table") == null }
-                    ?.let { average(it, bare = true) }
             }
         }
+        if (values.values.all { it.isEmpty() }) return null
+        val target = sectionKey(requested)
+        // An unnumbered label may refer to one numbered section, never to one of several.
+        val key = if (target in values.keys) target else values.keys.singleOrNull { candidate ->
+            target != null && target.excused == candidate.excused &&
+                (target.type == candidate.type || target.type == PublishedExam.EXCUSED_MAKEUP) &&
+                (target.ordinal == null || target.ordinal == candidate.ordinal)
+        }
+        val cells = values[key].orEmpty()
+        val average = cells.mapNotNull { it.number }.distinct().singleOrNull()
+        val unpublished = cells.isNotEmpty() && cells.all { it.empty }
+        val available = values.values.count { group -> group.any { it.number != null } }
+        return SectionResult(average?.let { DetailAverage(it) }, available, unpublished)
     }
 
     private fun summaryAverages(document: Element, exam: String, config: ObsExamStatistics): List<Double> {
@@ -122,7 +167,8 @@ internal class ExamStatisticsParser(private val rules: ObsExamStatistics?) {
             val header = rows.firstOrNull { row -> row.column(examHeader) != null && row.column(averageHeader) != null }
             if (header == null) return@flatMap rows.mapNotNull { row ->
                 val label = row.childOrNull(0)?.text() ?: return@mapNotNull null
-                if (row.childrenSize() == 2 && examId(label) != exam && summaryExamId(label) == exam) {
+                val summary = summaryExamId(label)
+                if (row.childrenSize() == 2 && examId(label) != summary && sameExam(summary, exam)) {
                     row.childOrNull(1)?.let { average(it, bare = true) }
                 } else null
             }
@@ -130,7 +176,7 @@ internal class ExamStatisticsParser(private val rules: ObsExamStatistics?) {
             val averageColumn = checkNotNull(header.column(averageHeader))
             rows.dropWhile { it !== header }.drop(1).mapNotNull { row ->
                 val label = row.childOrNull(examColumn)?.text()?.let(::summaryExamId)
-                row.childOrNull(averageColumn)?.takeIf { label == exam }?.let { average(it, bare = true) }
+                row.childOrNull(averageColumn)?.takeIf { label != null && sameExam(label, exam) }?.let { average(it, bare = true) }
             }
         }
     }
@@ -141,7 +187,7 @@ internal class ExamStatisticsParser(private val rules: ObsExamStatistics?) {
             val rows = tableRows(table)
             val header = rows.firstNotNullOfOrNull { row ->
                 val namedColumn = row.children().filter { it.normalName() == "th" }
-                    .singleOrNull { summaryExamId(it.text()) == exam }?.elementSiblingIndex()
+                    .singleOrNull { sameExam(summaryExamId(it.text()), exam) }?.elementSiblingIndex()
                 val scoreColumn = config.detailParticipantScoreHeaderSelector?.takeIf { examScoped }?.let { row.column(it) }
                 (namedColumn ?: scoreColumn)?.let { row to it }
             } ?: return@mapNotNull null
@@ -245,6 +291,8 @@ internal class ExamStatisticsParser(private val rules: ObsExamStatistics?) {
         val scoreAtStart = Regex("""^\s*($number)(?![\p{L}\d.,]|\s+[.,\d])""")
         val weight = Regex("""\s*\(\s*%?\s*($number)\s*%?\s*\)\s*$""")
         val whitespace = Regex("""[\s\p{Z}]+""")
+        val ordinalPattern = Regex("""\b\d{1,2}\b""")
+        val emptyMarkers = setOf("", "-", "—", "–")
         val normalizedNumber = Regex("""[+-]?\d+(?:\.\d+)?""")
 
         fun String.clean(): String = replace(whitespace, " ").trim()

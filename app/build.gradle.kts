@@ -18,8 +18,9 @@ android {
         applicationId = "com.obes.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3.0"
+        versionCode = 5
+        versionName = "1.4.0"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
     }
 
     compileOptions {
@@ -33,6 +34,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("isolatedDebug").orNull == "true") {
+                applicationIdSuffix = ".debug"
+                manifestPlaceholders["appLabel"] = "OBES Test"
+            }
+        }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

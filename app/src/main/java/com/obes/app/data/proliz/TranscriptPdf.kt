@@ -19,7 +19,7 @@ internal fun supportsTranscriptText(): Boolean =
     Build.VERSION.SDK_INT >= 35 ||
         (Build.VERSION.SDK_INT >= 31 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= PDF_EXTENSION)
 
-internal fun transcriptText(context: Context, bytes: ByteArray): List<List<TranscriptText>> {
+internal fun transcriptText(context: Context, bytes: ByteArray, patterns: List<Regex> = transcriptMarkers): List<List<TranscriptText>> {
     if (!supportsTranscriptText()) return emptyList()
     val temp = File.createTempFile("obes-transcript-", ".pdf", context.cacheDir)
     try {
@@ -27,7 +27,7 @@ internal fun transcriptText(context: Context, bytes: ByteArray): List<List<Trans
         val descriptor = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
         temp.delete()
         return try {
-            if (Build.VERSION.SDK_INT >= 35) readTranscript(descriptor) else readBackportedTranscript(descriptor)
+            if (Build.VERSION.SDK_INT >= 35) readTranscript(descriptor, patterns) else readBackportedTranscript(descriptor, patterns)
         } catch (failure: SecurityException) {
             throw IOException("Unreadable OBS transcript.", failure)
         }
@@ -37,18 +37,18 @@ internal fun transcriptText(context: Context, bytes: ByteArray): List<List<Trans
 }
 
 @RequiresApi(35)
-private fun readTranscript(descriptor: ParcelFileDescriptor): List<List<TranscriptText>> =
+private fun readTranscript(descriptor: ParcelFileDescriptor, patterns: List<Regex>): List<List<TranscriptText>> =
     openRenderer(descriptor, ::PdfRenderer).use { doc ->
         transcriptPages(doc.pageCount) { index ->
-            doc.openPage(index).use { page -> locateTranscriptText(page.textContents.map { it.text }, page::searchText) }
+            doc.openPage(index).use { page -> locateTranscriptText(page.textContents.map { it.text }, page::searchText, patterns) }
         }
     }
 
 @RequiresExtension(extension = Build.VERSION_CODES.S, version = PDF_EXTENSION)
-private fun readBackportedTranscript(descriptor: ParcelFileDescriptor): List<List<TranscriptText>> =
+private fun readBackportedTranscript(descriptor: ParcelFileDescriptor, patterns: List<Regex>): List<List<TranscriptText>> =
     openRenderer(descriptor, ::PdfRendererPreV).use { doc ->
         transcriptPages(doc.pageCount) { index ->
-            doc.openPage(index).use { page -> locateTranscriptText(page.textContents.map { it.text }, page::searchText) }
+            doc.openPage(index).use { page -> locateTranscriptText(page.textContents.map { it.text }, page::searchText, patterns) }
         }
     }
 
@@ -69,9 +69,10 @@ private inline fun transcriptPages(count: Int, readPage: (Int) -> List<Transcrip
 private fun locateTranscriptText(
     textBlocks: List<String>,
     search: (String) -> List<PageMatchBounds>,
+    patterns: List<Regex>,
 ): List<TranscriptText> {
     val markers = textBlocks.flatMap { block ->
-        transcriptMarkers.flatMap { pattern -> pattern.findAll(block).map { it.value }.toList() }
+        patterns.flatMap { pattern -> pattern.findAll(block).map { it.value }.toList() }
     }.distinct()
     // Text extraction can leave block bounds empty. Search returns the coordinates of each match.
     return markers.flatMap { text ->

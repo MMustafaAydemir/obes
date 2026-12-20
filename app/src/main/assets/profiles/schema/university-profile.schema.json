@@ -9,10 +9,121 @@
     "name": { "type": "string", "minLength": 1 },
     "baseUrl": { "type": "string", "format": "uri", "pattern": "^[hH][tT][tT][pP][sS]://" },
     "login": { "allOf": [{ "$ref": "#/$defs/page" }, { "required": ["path"] }] },
+    "eDevletServiceUrl": { "type": "string", "pattern": "^https://www[.]turkiye[.]gov[.]tr/[a-z0-9-]+$" },
     "loginSuccessPath": { "type": "string", "pattern": "^/(?!/)[^#]*$" },
     "sessionRefererPath": { "type": "string", "pattern": "^/(?!/)[^#]*$" },
     "requiredSessionCookies": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
     "diagnosticPaths": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^/(?!/)[^#]*$" } },
+    "webAnnouncements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "universityArchive",
+        "container",
+        "item",
+        "link",
+        "title",
+        "date",
+        "summary",
+        "pages"
+      ],
+      "properties": {
+        "universityArchive": {
+          "type": "string",
+          "minLength": 1
+        },
+        "container": {
+          "type": "string",
+          "minLength": 1
+        },
+        "item": {
+          "type": "string",
+          "minLength": 1
+        },
+        "link": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "date": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pages": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "calendar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domain",
+        "zoneId",
+        "archive",
+        "links",
+        "files",
+        "rows",
+        "departments"
+      ],
+      "properties": {
+        "domain": {
+          "type": "string"
+        },
+        "zoneId": {
+          "type": "string"
+        },
+        "archive": {
+          "type": "string"
+        },
+        "links": {
+          "type": "string"
+        },
+        "files": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "string"
+        },
+        "departments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "prefix",
+              "site"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "prefix": {
+                "type": "string"
+              },
+              "unit": { "type": "string" },
+              "archive": { "type": "string" },
+              "site": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
     "announcements": {
       "type": "object",
       "additionalProperties": false,

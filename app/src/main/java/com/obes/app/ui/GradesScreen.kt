@@ -99,7 +99,8 @@ fun GradesScreen(state: ObesUiState, viewModel: ObesViewModel) {
                     val scores = listOf(course.grade?.midterm, course.grade?.finalExam, course.grade?.makeup)
                     fixed.forEachIndexed { index, id ->
                         GradeValue(labels[index], scores[index].formatted(1), Modifier.weight(1f)
-                            .examTap(course, exams[id], controls.simulator) { viewModel.openExam(course.id, id, online) })
+                            .examTap(course, exams[id], controls.simulator) { viewModel.openExam(course.id, id, online) },
+                            exams[id]?.classAverage.takeUnless { controls.simulator })
                     }
                     GradeValue("Harf", course.grade?.letter ?: "—", Modifier.weight(1f))
                 }
@@ -107,7 +108,8 @@ fun GradesScreen(state: ObesUiState, viewModel: ObesViewModel) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { exam ->
                             GradeValue(exam.label, exam.score.formatted(1), Modifier.weight(1f)
-                                .examTap(course, exam, controls.simulator) { viewModel.openExam(course.id, exam.id, online) })
+                                .examTap(course, exam, controls.simulator) { viewModel.openExam(course.id, exam.id, online) },
+                                exam.classAverage.takeUnless { controls.simulator })
                         }
                     }
                 }
@@ -141,7 +143,7 @@ fun GradesScreen(state: ObesUiState, viewModel: ObesViewModel) {
         ExamDetails(
             it, online, close = viewModel::closeExam,
             refresh = { viewModel.refreshExam(online) },
-            recover = { viewModel.closeExam(); viewModel.recoverExpiredSession() },
+            recover = viewModel::recoverExpiredSession,
         )
     }
 }
@@ -152,10 +154,14 @@ private fun Modifier.examTap(course: Course, exam: PublishedExam?, simulator: Bo
         .clickable(role = Role.Button, onClickLabel = "Sınav detayını aç", onClick = open)
 
 @Composable
-private fun GradeValue(label: String, value: String, modifier: Modifier) {
+private fun GradeValue(label: String, value: String, modifier: Modifier, classAverage: Double? = null) {
     Column(modifier.heightIn(min = 48.dp), verticalArrangement = Arrangement.Center) {
         Text(label, style = MaterialTheme.typography.labelMedium)
         Text(value, style = MaterialTheme.typography.titleMedium)
+        if (classAverage != null) {
+            Text("Sınıf " + classAverage.formatted(), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 
@@ -180,7 +186,7 @@ private fun ExamDetails(
                 Metric("Senin Notun", exam.score.formatted())
                 HorizontalDivider()
                 val notice = when {
-                    dialog.sessionExpired -> "OBS oturumunuzun süresi doldu."
+                    dialog.session.requiresLogin -> dialog.session.loginMessage()
                     dialog.connectionError -> dialog.notice
                     dialog.realAccount && !online -> "İnternet bağlantısı yok."
                     else -> dialog.notice
@@ -196,13 +202,17 @@ private fun ExamDetails(
                 }
                 notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 if (!dialog.loading && exam.classAverage == null && notice == null) {
-                    Text("Bu sınav için sınıf ortalaması henüz açıklanmamış", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        if (dialog.realAccount) "Bu sınav için sınıf ortalaması alınamadı."
+                        else "Bu sınav için sınıf ortalaması henüz açıklanmamış",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         },
         confirmButton = { TextButton(onClick = close) { Text("Kapat") } },
         dismissButton = {
-            if (dialog.sessionExpired && online) {
+            if (dialog.session.requiresLogin && online) {
                 TextButton(onClick = recover) { Text("Oturumu Yenile") }
             } else if (dialog.connectionError) {
                 TextButton(onClick = refresh, enabled = online && !dialog.loading) { Text("Tekrar Dene") }

@@ -28,6 +28,29 @@ import kotlinx.coroutines.runBlocking
 
 class ProlizObsAcademicSourceTest {
     @Test
+    fun `one course postback supplies the entire batch including Vize Maz`() = runTest {
+        val profile = samsunProfile()
+        val account = StudyAccount.Real(profile.id, AccountSlot.SECONDARY.accountId("fixture"))
+        val course = CourseId("20261", "SYN01", "2")
+        val grades = fixture("samsun_course_statistics_postback").replace("Mazeret: 76", "Vize Maz.: 76")
+        val methods = mutableListOf<String>()
+        OfflineHttp { request ->
+            methods += request.method
+            request.response(if (request.method == "POST") fixture("samsun_statistics_midterms") else grades)
+        }.use { fake ->
+            val factory = mockk<ObsClientFactory>()
+            every { factory.createExamStatistics(profile, account.localId) } returns WebFormsPostBackClient(profile, fake.client)
+            val values = ProlizObsAcademicSource(factory).fetchExamAverages(
+                account, profile, course, setOf(PublishedExam.MIDTERM, "vize maz", PublishedExam.FINAL),
+            )
+            assertEquals(FetchedExamAverage(61.23, false), values[PublishedExam.MIDTERM])
+            assertEquals(FetchedExamAverage(72.45, false), values["vize maz"])
+            assertEquals(ExamAverageLookup.ParseMiss(2), values[PublishedExam.FINAL])
+            assertEquals(listOf("GET", "POST"), methods)
+        }
+    }
+
+    @Test
     fun `course href is freshly resolved saved for each exam and posted through the selected account`() = runTest {
         val profile = samsunProfile()
         val course = CourseId("20261", "SYN01", "2")
@@ -125,6 +148,33 @@ class ProlizObsAcademicSourceTest {
         }
         assertEquals(listOf("GET", "POST", "GET", "POST"), requests)
         assertEquals("synthetic-reopened", fallbackState)
+    }
+
+    @Test
+    fun `secondary Vize Maz reads the excused section with the existing id and distinguishes missing values`() = runTest {
+        val profile = samsunProfile()
+        val account = StudyAccount.Real(profile.id, AccountSlot.SECONDARY.accountId("fixture"))
+        val course = CourseId("20261", "SYN01", "2")
+        val grades = Jsoup.parse(fixture("exam_averages_inline")).apply {
+            val row = select("#grd_not_listesi tr").last()!!
+            row.child(4).html("<span>Vize: 65</span><span>Vize Maz.: 79</span>")
+            row.child(8).html("""<a class="exam-detail" href="./exam_statistics.aspx">İstatistik</a>""")
+        }
+        var detail = fixture("samsun_statistics_midterms")
+        OfflineHttp { request ->
+            request.response(if (request.url.encodedPath.endsWith("/exam_statistics.aspx")) detail else grades.outerHtml())
+        }.use { fake ->
+            val factory = mockk<ObsClientFactory>()
+            every { factory.createExamStatistics(profile, account.localId) } returns WebFormsPostBackClient(profile, fake.client)
+            val source = ProlizObsAcademicSource(factory)
+            suspend fun read(id: String) = source.fetchExamAverage(account, profile, course, id)
+            assertEquals(FetchedExamAverage(61.23, inline = false), read(PublishedExam.MIDTERM))
+            assertEquals(FetchedExamAverage(72.45, inline = false), read("vize maz"))
+            detail = detail.replace("72,45", "—")
+            assertEquals(ExamAverageLookup.Unpublished, read("vize maz"))
+            detail = detail.replace("—", "bozuk")
+            assertEquals(ExamAverageLookup.ParseMiss(1), read("vize maz"))
+        }
     }
 
     @Test
@@ -246,6 +296,24 @@ class ProlizObsAcademicSourceTest {
     }
 
     @Test
+    fun `session recovery verifies a protected grade document without a login post`() = runTest {
+        val profile = samsunProfile()
+        val account = StudyAccount.Real(profile.id, "local")
+        val factory = mockk<ObsClientFactory>()
+        var calls = 0
+        OfflineHttp { request ->
+            calls++
+            assertEquals("GET", request.method)
+            assertEquals(profile.pageUrl("grades"), request.url.toString())
+            request.response(fixture("not_listesi"))
+        }.use { fake ->
+            io.mockk.coEvery { factory.createWithSession(profile, account.localId) } returns WebFormsPostBackClient(profile, fake.client)
+            assertTrue(ProlizObsAcademicSource(factory).hasProtectedAccess(account, profile))
+        }
+        assertEquals(1, calls)
+    }
+
+    @Test
     fun `periodic grade checks only request the grade page`() = runTest {
         val profile = samsunProfile()
         val account = StudyAccount.Real(profile.id, "local")
@@ -259,7 +327,7 @@ class ProlizObsAcademicSourceTest {
             request.response(html)
         }.use { fake ->
             val factory = mockk<ObsClientFactory>()
-            every { factory.create(profile, account.localId) } returns WebFormsPostBackClient(profile, fake.client)
+            io.mockk.coEvery { factory.createWithSession(profile, account.localId) } returns WebFormsPostBackClient(profile, fake.client)
             val grades = ProlizObsAcademicSource(factory).fetchGrades(account, profile)
             assertTrue(grades.gradesOnly)
             assertEquals(8, grades.courses.size)
@@ -329,7 +397,7 @@ class ProlizObsAcademicSourceTest {
         }.use { fake ->
             val http = WebFormsPostBackClient(profile, fake.client)
             val factory = mockk<ObsClientFactory>()
-            every { factory.create(profile, account.localId) } returns http
+            io.mockk.coEvery { factory.createWithSession(profile, account.localId) } returns http
             io.mockk.mockkStatic("com.obes.app.data.remote.SyncDiagnosticLogKt")
             val result = try {
                 every { com.obes.app.data.remote.reportSyncDiagnostic(any()) } returns Unit

@@ -24,6 +24,8 @@ internal object AcademicModule {
         remote: ProlizObsAcademicSource,
         demo: BundledDemoAcademicSource,
         announcements: ProlizAnnouncementSource,
+        calendar: com.obes.app.data.academic.PublicCalendar,
+        web: com.obes.app.data.academic.UniversityAnnouncementSource,
     ): AcademicRepository = AcademicSyncRepository(cache, remote, demo, report = ::reportSyncDiagnostic,
-        announcements = announcements, reportAnnouncements = ::reportAnnouncementDiagnostic)
+        announcements = announcements, calendars = calendar, publicAnnouncements = web, reportAnnouncements = ::reportAnnouncementDiagnostic)
 }

@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun QuickReAuthBottomSheet(
     state: QuickReAuthUi,
+    chooseMethod: (Boolean) -> Unit,
     reload: () -> Unit,
     verify: (String) -> Unit,
     dismiss: () -> Unit,
@@ -62,6 +63,18 @@ internal fun QuickReAuthBottomSheet(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Oturumu Yenile", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                 IconButton(onClick = dismiss) { Icon(Icons.Filled.Close, "Oturum yenilemeyi kapat") }
+            }
+            if (state.phase == QuickReAuthPhase.CHOOSE_METHOD) {
+                Text("e-Devlet üzerinden üniversitenin Öğrenci Bilgi Sistemi’ne giriş yapabilirsiniz. e-Devlet kendi kimlik doğrulamasını isteyebilir.")
+                Text("Başarılı e-Devlet girişi bu bölümdeki hesabı değiştirir ve kayıtlı OBS parolasını siler. Bölümünüzü yeniden seçmeniz gerekebilir.",
+                    style = MaterialTheme.typography.bodySmall)
+                Button(onClick = { chooseMethod(true) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("e-Devlet ile yeni giriş")
+                }
+                OutlinedButton(onClick = { chooseMethod(false) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("OBS ile devam et")
+                }
+                return@Column
             }
             if (state.phase == QuickReAuthPhase.LOADING) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().named("Güvenlik görseli yükleniyor"))

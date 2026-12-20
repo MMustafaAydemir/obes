@@ -28,6 +28,26 @@ internal class RoomAcademicCache @Inject constructor(
     override suspend fun status(account: StudyAccount): SyncStatus =
         dao.readAccount(account.key)?.validated(account)?.toStatus() ?: SyncStatus()
 
+    override suspend fun writePublicPage(account: StudyAccount, source: AnnouncementSourceType, departmentId: String?,
+        page: Int, data: PublicPage, syncedAt: Long) {
+        database.withTransaction {
+            if (dao.readAccount(account.key) == null) dao.upsertAccount(readOrCreate(account))
+            if (page == 1) dao.clearPublicPages(account.key, source.name)
+            dao.upsertPublicPage(PublicPageEntity(account.key, source.name, departmentId, page,
+                Json.encodeToString(data.items), data.nextUrl, syncedAt))
+        }
+    }
+
+    override suspend fun writeCalendar(account: StudyAccount, calendar: ExamCalendar) {
+        val encoded = Json.encodeToString(calendar)
+        database.withTransaction {
+            val previous = readOrCreate(account)
+            val oldId = previous.examCalendarJson?.let { Json.decodeFromString<ExamCalendar>(it).departmentId }
+            if (oldId != calendar.departmentId) dao.clearPublicPages(account.key, AnnouncementSourceType.DEPARTMENT.name)
+            dao.upsertAccount(previous.copy(examCalendarJson = encoded))
+        }
+    }
+
     override suspend fun writeAnnouncements(account: StudyAccount, items: List<Announcement>, syncedAt: Long, emptyNotice: Regex?) =
         database.withTransaction {
             val previous = readOrCreate(account)
@@ -105,11 +125,12 @@ internal class RoomAcademicCache @Inject constructor(
             val previous = dao.readAccount(account.key)?.validated(account) ?: return@withTransaction
             dao.deleteEnrollments(account.key)
             dao.deleteTerms(account.key)
+            dao.clearPublicPages(account.key)
             if (previous.lastAnnouncementsSyncAt != null) dao.deleteAnnouncements(account.key)
             dao.upsertAccount(previous.copy(
                 lastSyncedAtEpochMillis = null, scheduleTerm = null, cumulativeGpa = null,
                 officialAgno = null, officialDno = null, officialTotalCredits = null, officialSummaryUpdatedAt = null,
-                gradeFingerprint = null, localAveragesJson = null, lastAnnouncementsSyncAt = null,
+                gradeFingerprint = null, localAveragesJson = null, lastAnnouncementsSyncAt = null, examCalendarJson = null,
             ))
         }
     }
@@ -130,6 +151,11 @@ internal class RoomAcademicCache @Inject constructor(
             val oldAccount = previous?.account ?: readOrCreate(account)
             val officialAgno = snapshot.officialAgno?.takeIf { account is StudyAccount.Real && it in 0.0..4.0 }
             val updated = oldAccount.copy(
+                examCalendarJson = oldAccount.examCalendarJson?.let { encoded ->
+                    if (snapshot.gradesOnly || account is StudyAccount.Demo) encoded
+                    else Json.decodeFromString<ExamCalendar>(encoded).takeIf { it.departmentId != null }
+                        ?.forSnapshot(snapshot, fullSync = true)?.let { Json.encodeToString(it) }
+                },
                 lastSyncedAtEpochMillis = if (snapshot.gradesOnly) oldAccount.lastSyncedAtEpochMillis else now,
                 sessionStatus = if (account is StudyAccount.Real) SessionStatus.ACTIVE.name else oldAccount.sessionStatus,
                 scheduleTerm = snapshot.scheduleTerm ?: oldAccount.scheduleTerm,
@@ -329,6 +355,9 @@ private fun AccountSnapshot.toDomain(): CachedAcademics {
             .sortedWith(compareByDescending<Announcement> { it.publishedAtEpochMillis }.thenBy { it.externalKey }),
             account.lastAnnouncementsSyncAt),
         officialAgnoSyncedAt = account.officialSummaryUpdatedAt,
+        webAnnouncements = publicPages.toFeeds(),
+        examCalendar = account.examCalendarJson?.let { Json.decodeFromString<ExamCalendar>(it) }
+            ?.takeIf { account.isDemo || it.departmentId != null },
     )
 }
 
@@ -336,3 +365,12 @@ private fun EnrollmentEntity.courseId() = CourseId.from(termKey, courseCode, sec
 private fun tuple(vararg parts: String) = parts.joinToString("") { "${it.length}:$it" }
 private fun LocalTime.toMinute() = hour * 60 + minute
 private fun time(minutes: Int) = LocalTime.of(minutes / 60, minutes % 60)
+
+internal fun List<PublicPageEntity>.toFeeds() = groupBy { AnnouncementSourceType.valueOf(it.source) }
+    .mapValues { (_, pages) ->
+        val ordered = pages.sortedBy { it.page }
+        val last = ordered.last()
+        val items = ordered.flatMap { Json.decodeFromString<List<PublicAnnouncement>>(it.itemsJson) }
+            .distinctBy { it.url ?: it.title }
+        PublicFeed(last.departmentId, items, ordered.first().syncedAt, last.page, last.nextUrl)
+    }

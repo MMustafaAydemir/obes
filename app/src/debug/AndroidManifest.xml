@@ -3,5 +3,5 @@
     <instrumentation
         android:name="com.obes.app.debug.DemoSmokeInstrumentation"
         android:functionalTest="true"
-        android:targetPackage="com.obes.app" />
+        android:targetPackage="${applicationId}" />
 </manifest>

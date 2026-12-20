@@ -31,10 +31,11 @@ internal class GradeParser(page: ObsPage) {
     fun inspectDetail(html: String, examId: String, examScoped: Boolean): DetailResult {
         val document = Jsoup.parse(html)
         selectors["table"]?.let { document.select(it).remove() }
+        statistics.sectionResult(document, examId)?.let {
+            return DetailResult(it.average, document.select("table").size, it.availableTypes, it.unpublished)
+        }
         val containers = statistics.detailContainers(document).ifEmpty { listOf(document) }
         fun read(type: String, scoped: Boolean): ExamStatisticsParser.DetailAverage? {
-            val sectionValues = statistics.sectionAverages(document, type).distinct()
-            if (sectionValues.isNotEmpty()) return sectionValues.singleOrNull()?.let { ExamStatisticsParser.DetailAverage(it) }
             val candidates = containers.mapNotNull { statistics.detail(it, type, scoped) }
             val average = candidates.map { it.value }.distinct().singleOrNull() ?: return null
             return ExamStatisticsParser.DetailAverage(average, candidates.all { it.computed })
@@ -45,7 +46,12 @@ internal class GradeParser(page: ObsPage) {
         return DetailResult(average, document.select("table").size, otherCount + if (average == null) 0 else 1)
     }
 
-    data class DetailResult(val average: ExamStatisticsParser.DetailAverage?, val tableCount: Int, val availableTypes: Int)
+    data class DetailResult(
+        val average: ExamStatisticsParser.DetailAverage?,
+        val tableCount: Int,
+        val availableTypes: Int,
+        val unpublished: Boolean = false,
+    )
 
     fun parse(html: String): ProlizTermPage<ProlizGrade> {
         val document = Jsoup.parse(html)

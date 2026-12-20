@@ -34,7 +34,11 @@ data class StudyMode(val realAccount: StudyAccount.Real?, val demoAccount: Study
     fun exitDemo(): StudyMode = copy(demoAccount = null)
 }
 
-enum class SessionStatus { UNKNOWN, ACTIVE, EXPIRED }
+enum class SessionStatus {
+    UNKNOWN, ACTIVE, EXPIRED, COOKIE_MISSING;
+
+    val requiresLogin: Boolean get() = this == EXPIRED || this == COOKIE_MISSING
+}
 
 data class SyncStatus(
     val lastSuccessAt: Long? = null,
@@ -52,6 +56,8 @@ data class CachedAcademics(
     val averages: LocalAverages = LocalAverages(),
     val announcements: AnnouncementFeed = AnnouncementFeed(),
     val officialAgnoSyncedAt: Long? = null,
+    val examCalendar: ExamCalendar? = null,
+    val webAnnouncements: Map<AnnouncementSourceType, PublicFeed> = emptyMap(),
 )
 
 enum class SyncTrigger { MANUAL, BACKGROUND, GRADE_CHECK }
@@ -67,6 +73,7 @@ sealed interface SyncResult {
 sealed interface ExamAverageResult {
     data object Cached : ExamAverageResult
     data object Updated : ExamAverageResult
+    data object Unpublished : ExamAverageResult
     data object NotFound : ExamAverageResult
     data object InProgress : ExamAverageResult
     data object SessionExpired : ExamAverageResult
@@ -77,9 +84,17 @@ sealed interface ExamAverageResult {
 interface AcademicRepository {
     fun observe(account: StudyAccount): Flow<CachedAcademics>
     suspend fun enableDemo(profile: UniversityProfile): StudyAccount.Demo
+    suspend fun endSession(account: StudyAccount.Real)
+    suspend fun canResumeSession(account: StudyAccount.Real, profile: UniversityProfile): Boolean
     suspend fun markSignedIn(account: StudyAccount.Real)
     suspend fun resumeAfterSignIn(account: StudyAccount.Real, profile: UniversityProfile): SyncResult
     suspend fun clearCache(account: StudyAccount)
+    suspend fun refreshPublicAnnouncements(
+        account: StudyAccount, profile: UniversityProfile, source: AnnouncementSourceType,
+        departmentId: String?, manual: Boolean, append: Boolean,
+    ): SyncResult
+    suspend fun selectDepartment(account: StudyAccount.Real, profile: UniversityProfile, id: String)
+    suspend fun refreshCalendar(account: StudyAccount.Real, profile: UniversityProfile, manual: Boolean): SyncResult
     suspend fun refreshAnnouncements(account: StudyAccount.Real, profile: UniversityProfile, manual: Boolean): SyncResult
     suspend fun markAnnouncementRead(account: StudyAccount, externalKey: String)
     suspend fun loadAnnouncementDetail(account: StudyAccount.Real, profile: UniversityProfile, externalKey: String): SyncResult

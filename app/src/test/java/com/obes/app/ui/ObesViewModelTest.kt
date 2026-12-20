@@ -58,6 +58,31 @@ class ObesViewModelTest {
     private var createdModel: ObesViewModel? = null
 
     @Test
+    fun `only a confirmed empty average is reported as unpublished`() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val exam = PublishedExam("vize maz", "Vize Maz.", score = 70.0)
+            val course = actual.courses.single().copy(exams = listOf(exam))
+            cache.value = CachedAcademics(actual.copy(courses = listOf(course)))
+            coEvery { repo.fetchExamAverage(real, profile, id, exam.id, false) } returnsMany listOf(
+                ExamAverageResult.NotFound, ExamAverageResult.Unavailable(SyncErrorCode.EXAM_AVG_PARSE_MISS),
+                ExamAverageResult.Unpublished,
+            )
+            val viewModel = model()
+            runCurrent()
+            viewModel.selectTab(ObesTab.GRADES)
+            runCurrent()
+            for (message in listOf("istatistiklerine ulaşılamadı", "şu anda alınamadı", "henüz açıklanmamış")) {
+                viewModel.openExam(id, exam.id, online = true)
+                runCurrent()
+                assertTrue(viewModel.examDialog.value?.notice?.contains(message) == true)
+            }
+        } finally {
+            releaseModel()
+        }
+    }
+
+    @Test
     fun `connection failure offers retry and waits for the manual cooldown before reloading`() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
@@ -216,8 +241,8 @@ class ObesViewModelTest {
             assertTrue(vm.state.value.controls.predictions.predictions.isEmpty())
             vm.signOut()
             runCurrent()
-            coVerify(exactly = 1) { credentials.clearFor(secondary); secondaryJar.clearSession() }
-            coVerify(exactly = 0) { credentials.clearFor(real); repo.clearCache(real) }
+            coVerifyOrder { repo.endSession(secondary); credentials.clearFor(secondary); secondaryJar.clearSession() }
+            coVerify(exactly = 0) { credentials.clearFor(real); repo.clearCache(real); repo.endSession(real) }
             verify(exactly = 0) { cookieStore.open(profile, real.localId) }
             assertEquals(real, preferences.value.account(AccountSlot.PRIMARY))
             vm.selectWorkspace(AccountSlot.PRIMARY)
@@ -475,12 +500,56 @@ class ObesViewModelTest {
         vm.selectTab(ObesTab.ATTENDANCE)
         vm.refresh()
         runCurrent()
+        chooseObs(vm)
         assertArrayEquals(byteArrayOf(1), vm.quickReAuth.value?.image)
         assertEquals(QuickReAuthPhase.READY, vm.quickReAuth.value?.phase)
         assertEquals(ObesTab.ATTENDANCE, vm.state.value.controls.tab)
         assertEquals(actual, vm.state.value.cached.data)
         assertTrue(events.isEmpty())
         coVerify(exactly = 0) { renewal.renew(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a valid protected session resumes without credentials or a challenge`() = recoveryTest { vm, events ->
+        coEvery { repo.canResumeSession(real, profile) } returns true
+        coEvery { repo.refresh(real, profile, SyncTrigger.BACKGROUND) } returns SyncResult.Updated(emptyList())
+        vm.recoverExpiredSession()
+        runCurrent()
+        assertNull(vm.quickReAuth.value)
+        coVerify(exactly = 0) { repo.resumeAfterSignIn(any(), any()) }
+        assertEquals(listOf(ObesEvent.Message("Veriler güncellendi.")), events)
+        coVerify(exactly = 1) { repo.refresh(real, profile, SyncTrigger.BACKGROUND) }
+        coVerify(exactly = 0) { renewal.isAvailable(any(), any()) }
+        coVerify(exactly = 0) { renewal.prepare(any(), any()) }
+    }
+
+    @Test
+    fun `settings sync resumes a stale session once and respects a second rejection`() = recoveryTest { vm, _ ->
+        coEvery { repo.refresh(real, profile, SyncTrigger.MANUAL) } returns SyncResult.SessionExpired
+        coEvery { repo.canResumeSession(real, profile) } returns true
+        coEvery { repo.refresh(real, profile, SyncTrigger.BACKGROUND) } returns SyncResult.SessionExpired
+        vm.selectTab(ObesTab.SETTINGS)
+        runCurrent()
+        vm.refresh()
+        runCurrent()
+        assertNull(vm.quickReAuth.value)
+        coVerify(exactly = 0) { repo.resumeAfterSignIn(any(), any()) }
+        coVerify(exactly = 1) { repo.canResumeSession(real, profile) }
+        coVerify(exactly = 1) { repo.refresh(real, profile, SyncTrigger.BACKGROUND) }
+        coVerify(exactly = 0) { renewal.prepare(any(), any()) }
+    }
+
+    @Test
+    fun `a fresh server rejection does not trigger a duplicate session probe`() = recoveryTest { vm, _ ->
+        cache.value = CachedAcademics(actual, SyncStatus(session = SessionStatus.ACTIVE))
+        runCurrent()
+        coEvery { repo.refresh(real, profile, SyncTrigger.MANUAL) } returns SyncResult.SessionExpired
+        coEvery { renewal.prepare(profile) } returns challenge(1)
+        vm.refresh()
+        runCurrent()
+        chooseObs(vm)
+        coVerify(exactly = 0) { repo.canResumeSession(any(), any()) }
+        coVerify(exactly = 1) { renewal.prepare(profile) }
     }
 
     @Test
@@ -498,6 +567,7 @@ class ObesViewModelTest {
         vm.selectTab(ObesTab.SCHEDULE)
         vm.recoverExpiredSession()
         runCurrent()
+        chooseObs(vm)
         vm.verifyQuickReAuth("1234")
         runCurrent()
         assertNull(vm.quickReAuth.value)
@@ -517,6 +587,7 @@ class ObesViewModelTest {
         coEvery { renewal.renew(real, first, "1234") } throws InvalidChallengeException()
         vm.recoverExpiredSession()
         runCurrent()
+        chooseObs(vm)
         vm.verifyQuickReAuth("1234")
         runCurrent()
         assertArrayEquals(byteArrayOf(2), vm.quickReAuth.value?.image)
@@ -534,6 +605,7 @@ class ObesViewModelTest {
         coEvery { renewal.renew(real, first, "1234") } throws InvalidCredentialsException()
         vm.recoverExpiredSession()
         runCurrent()
+        chooseObs(vm)
         vm.verifyQuickReAuth("1234")
         runCurrent()
         assertNull(vm.quickReAuth.value)
@@ -549,6 +621,7 @@ class ObesViewModelTest {
         coEvery { renewal.isAvailable(real, profile) } returns false
         vm.refresh()
         runCurrent()
+        chooseObs(vm)
         assertNull(vm.quickReAuth.value)
         assertEquals(listOf(ObesEvent.ShowLogin), events)
         coVerify(exactly = 0) { renewal.prepare(any()) }
@@ -580,6 +653,7 @@ class ObesViewModelTest {
             coEvery { renewal.renew(real, first, "1234") } throws UnknownHostException("unpublished host detail")
             vm.recoverExpiredSession()
             runCurrent()
+            chooseObs(vm)
             vm.verifyQuickReAuth("1234")
             runCurrent()
             assertTrue(vm.quickReAuth.value?.error.orEmpty().contains("DNS_OR_OFFLINE"))
@@ -597,11 +671,198 @@ class ObesViewModelTest {
         }
     }
 
+    private fun mockRenewal() {
+        val challenge = challenge(1)
+        coEvery { renewal.prepare(profile) } returns challenge
+        coEvery { renewal.renew(real, challenge, "1234") } returns true
+        coEvery { repo.markSignedIn(real) } coAnswers {
+            cache.value = cache.value.copy(sync = cache.value.sync.copy(session = SessionStatus.ACTIVE))
+        }
+    }
+
+    @Test
+    fun `missing cookies allow a single renewal and resume just the selected exam`() = recoveryTest { vm, _ ->
+        mockRenewal()
+        val exam = PublishedExam("midterm2", "İkinci ara sınav")
+        val course = actual.courses.single().copy(exams = listOf(exam))
+        cache.value = CachedAcademics(actual.copy(courses = listOf(course)), SyncStatus(42, SessionStatus.COOKIE_MISSING))
+        coEvery { repo.fetchExamAverage(real, profile, id, exam.id, false) } returns ExamAverageResult.Updated
+        vm.selectTab(ObesTab.GRADES)
+        runCurrent()
+        vm.openExam(id, exam.id, true)
+        runCurrent()
+        assertEquals(SessionStatus.COOKIE_MISSING, vm.examDialog.value?.session)
+        coVerify(exactly = 0) { repo.fetchExamAverage(any(), any(), any(), any(), any()) }
+        vm.recoverExpiredSession()
+        vm.recoverExpiredSession()
+        runCurrent()
+        chooseObs(vm)
+        vm.verifyQuickReAuth("1234")
+        vm.verifyQuickReAuth("1234")
+        runCurrent()
+        coVerify(exactly = 1) { renewal.prepare(profile) }
+        coVerify(exactly = 1) { repo.fetchExamAverage(real, profile, id, exam.id, false) }
+        coVerify(exactly = 0) { repo.resumeAfterSignIn(any(), any()) }
+        assertEquals(exam.id, vm.examDialog.value?.exam?.id)
+        assertEquals(SessionStatus.ACTIVE, vm.examDialog.value?.session)
+        assertEquals(42L, vm.state.value.cached.sync.lastSuccessAt)
+    }
+
+    @Test
+    fun `renewal reloads only the open announcement without repeating the read marker`() = recoveryTest { vm, _ ->
+        mockRenewal()
+        val item = Announcement("notice", "Sentetik duyuru", hasDetail = true)
+        cache.value = cache.value.copy(announcements = AnnouncementFeed(listOf(item), 7))
+        coEvery { repo.markAnnouncementRead(real, item.externalKey) } just Runs
+        coEvery { repo.loadAnnouncementDetail(real, profile, item.externalKey) } coAnswers {
+            cache.value = cache.value.copy(announcements = AnnouncementFeed(listOf(item.copy(content = "Ayrıntı")), 7))
+            SyncResult.Updated(emptyList())
+        }
+        vm.selectTab(ObesTab.ANNOUNCEMENTS)
+        runCurrent()
+        vm.openAnnouncement(item.externalKey, true)
+        runCurrent()
+        vm.recoverExpiredSession()
+        runCurrent()
+        chooseObs(vm)
+        vm.verifyQuickReAuth("1234")
+        runCurrent()
+        assertEquals("Ayrıntı", vm.announcementDialog.value?.item?.content)
+        assertNull(vm.announcementDialog.value?.notice)
+        coVerify(exactly = 1) { repo.markAnnouncementRead(real, item.externalKey) }
+        coVerify(exactly = 1) { repo.loadAnnouncementDetail(real, profile, item.externalKey) }
+        coVerify(exactly = 0) { repo.resumeAfterSignIn(any(), any()) }
+    }
+
+    @Test
+    fun `a second expiry stops announcement recovery without a loop`() = recoveryTest { vm, _ ->
+        mockRenewal()
+        coEvery { repo.refreshAnnouncements(real, profile, true) } returns SyncResult.SessionExpired
+        coEvery { repo.refreshAnnouncements(real, profile, false) } returns SyncResult.SessionExpired
+        vm.selectTab(ObesTab.ANNOUNCEMENTS)
+        runCurrent()
+        vm.refresh()
+        runCurrent()
+        chooseObs(vm)
+        vm.verifyQuickReAuth("1234")
+        runCurrent()
+        assertNull(vm.quickReAuth.value)
+        coVerify(exactly = 1) { renewal.prepare(profile) }
+        coVerify(exactly = 1) { repo.refreshAnnouncements(real, profile, false) }
+        coVerify(exactly = 0) { repo.resumeAfterSignIn(any(), any()) }
+    }
+
+    @Test
+    fun `exam notification refreshes public calendar with expired session`() = recoveryTest { vm, _ ->
+        cache.value = cache.value.copy(sync = SyncStatus(session = SessionStatus.EXPIRED),
+            examCalendar = ExamCalendar("20261", "Test", "Europe/Istanbul", emptyList(), 0, "sample"))
+        coEvery { repo.refreshCalendar(real, profile, false) } returns SyncResult.Updated(emptyList())
+        vm.openNotificationGrades(real.slot, exams = true)
+        runCurrent()
+        assertEquals(ObesTab.SCHEDULE, vm.state.value.controls.tab)
+        assertTrue(vm.state.value.controls.showExams)
+        vm.ensureCalendar()
+        runCurrent()
+        coVerify(exactly = 1) { repo.refreshCalendar(real, profile, false) }
+        coVerify(exactly = 0) { repo.resumeAfterSignIn(any(), any()) }
+    }
+
+    @Test
+    fun `a cached calendar opens without a network request and manual refresh targets only exams`() = recoveryTest { vm, _ ->
+        cache.value = cache.value.copy(sync = SyncStatus(session = SessionStatus.ACTIVE),
+            examCalendar = ExamCalendar("a", "Test", "Europe/Istanbul", emptyList(), 42, "sample"))
+        coEvery { repo.refreshCalendar(real, profile, true) } returns SyncResult.Updated(emptyList())
+        vm.selectTab(ObesTab.SCHEDULE)
+        vm.showExams(true)
+        runCurrent()
+        vm.ensureCalendar()
+        runCurrent()
+        coVerify(exactly = 0) { repo.refreshCalendar(any(), any(), any()) }
+        vm.refresh()
+        runCurrent()
+        coVerify(exactly = 1) { repo.refreshCalendar(real, profile, true) }
+        coVerify(exactly = 0) { repo.refresh(any(), any(), any()) }
+    }
+
+    @Test
+    fun publicTabRefreshIsScopedAndDoesNotRenewObs() = recoveryTest { vm, _ ->
+        vm.selectTab(ObesTab.ANNOUNCEMENTS)
+        runCurrent()
+        assertEquals(AnnouncementSourceType.OBS, vm.state.value.controls.announcementSource)
+        cache.value = cache.value.copy(examCalendar =
+            ExamCalendar("20261", "Test", "Europe/Istanbul", emptyList(), 42, "sample"))
+        val department = AnnouncementSourceType.DEPARTMENT
+        val university = AnnouncementSourceType.UNIVERSITY
+        coEvery { repo.refreshPublicAnnouncements(real, profile, any(), any(), any(), any()) } returns
+            SyncResult.Updated(emptyList())
+        vm.selectAnnouncementSource(department)
+        runCurrent()
+        vm.refresh()
+        runCurrent()
+        vm.selectAnnouncementSource(university)
+        runCurrent()
+        vm.refreshPublic(append = true)
+        runCurrent()
+        coVerify(exactly = 1) { repo.refreshPublicAnnouncements(real, profile, department, "sample", true, false) }
+        coVerify(exactly = 1) { repo.refreshPublicAnnouncements(real, profile, university, null, false, true) }
+        coVerify(exactly = 0) { repo.refreshAnnouncements(any(), any(), any()) }
+        assertNull(vm.quickReAuth.value)
+    }
+
+    private fun TestScope.chooseObs(vm: ObesViewModel) {
+        assertEquals(QuickReAuthPhase.CHOOSE_METHOD, vm.quickReAuth.value?.phase)
+        vm.chooseRecoveryMethod(useEDevlet = false)
+        runCurrent()
+    }
+
+    @Test
+    fun `official SSO recovery starts without an OBS challenge or reading stored login details`() = recoveryTest { vm, events ->
+        vm.recoverExpiredSession()
+        runCurrent()
+        assertEquals(QuickReAuthPhase.CHOOSE_METHOD, vm.quickReAuth.value?.phase)
+        vm.chooseRecoveryMethod(useEDevlet = true)
+        vm.chooseRecoveryMethod(useEDevlet = true)
+        runCurrent()
+        assertEquals(listOf(ObesEvent.ShowEDevlet), events)
+        assertNull(vm.quickReAuth.value)
+        assertEquals(real, vm.state.value.preferences.active)
+        assertEquals(actual, vm.state.value.cached.data)
+        coVerify(exactly = 0) { renewal.isAvailable(any(), any()) }
+        coVerify(exactly = 0) { renewal.prepare(any(), any()) }
+        coVerify(exactly = 0) { repo.markSignedIn(any()) }
+        coVerify(exactly = 0) { repo.resumeAfterSignIn(any(), any()) }
+    }
+
+    @Test
+    fun `dismissal never starts a provider or a security challenge`() = recoveryTest { vm, events ->
+        vm.recoverExpiredSession()
+        runCurrent()
+        vm.dismissQuickReAuth()
+        vm.chooseRecoveryMethod(useEDevlet = true)
+        runCurrent()
+        assertNull(vm.quickReAuth.value)
+        assertTrue(events.isEmpty())
+        assertEquals(SessionStatus.EXPIRED, vm.state.value.cached.sync.session)
+        coVerify(exactly = 0) { renewal.prepare(any(), any()) }
+    }
+
+    @Test
+    fun `only a public service can start eDevlet and its pages cannot complete OBS login`() {
+        val url = checkNotNull(profile.eDevletServiceUrl)
+        assertEquals("https://www.turkiye.gov.tr/samsun-unicersitesi-obs-7873", url)
+        assertFalse(profile.isLoginDestination(url))
+        for (invalid in listOf("http://www.turkiye.gov.tr/obs", "https://www.turkiye.gov.tr.example/obs",
+            "https://www.turkiye.gov.tr@other.example/obs", "$url?redirect=other", "$url#entry")) {
+            assertThrows(IllegalArgumentException::class.java) { profile.copy(eDevletServiceUrl = invalid) }
+        }
+    }
+
     private fun recoveryTest(block: suspend TestScope.(ObesViewModel, MutableList<ObesEvent>) -> Unit) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
             cache.value = CachedAcademics(actual, SyncStatus(session = SessionStatus.EXPIRED, manualRetryAt = 30_000))
             coEvery { renewal.isAvailable(real, profile) } returns true
+            coEvery { repo.canResumeSession(real, profile) } returns false
             val vm = model()
             val events = mutableListOf<ObesEvent>()
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.events.collect { events += it } }
@@ -618,6 +879,7 @@ class ObesViewModelTest {
     }
 
     private fun model(): ObesViewModel {
+        coEvery { repo.endSession(any()) } just Runs
         every { credentials.hasCredentialsFor(any()) } returns flowOf(false)
         every { repo.observe(any()) } returns flowOf(CachedAcademics())
         every { repo.observe(real) } returns cache

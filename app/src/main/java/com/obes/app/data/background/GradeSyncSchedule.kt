@@ -19,7 +19,7 @@ class GradeSyncSchedule @Inject constructor(@ApplicationContext private val cont
             work.cancelUniqueWork(WORK)
             return
         }
-        val request = PeriodicWorkRequestBuilder<GradeSyncWorker>(interval.hours, TimeUnit.HOURS)
+        val request = PeriodicWorkRequestBuilder<GradeSyncWorker>(interval.minutes, TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()

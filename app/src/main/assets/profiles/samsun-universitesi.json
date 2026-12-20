@@ -2,6 +2,7 @@
   "id": "samsun-universitesi",
   "name": "Samsun Üniversitesi",
   "baseUrl": "https://obs.samsun.edu.tr",
+  "eDevletServiceUrl": "https://www.turkiye.gov.tr/samsun-unicersitesi-obs-7873",
   "loginSuccessPath": "/oibs/std/index.aspx",
   "sessionRefererPath": "/oibs/std/index.aspx?curOp=0",
   "requiredSessionCookies": ["ASP.NET_SessionId"],
@@ -82,6 +83,281 @@
       "fields": "input[type=hidden][name], select[name]"
     }
   },
+  "webAnnouncements": {
+    "universityArchive": "https://samsun.edu.tr/k/duyurular/",
+    "container": "section.boxs[aria-label=\"Yazı Listesi\"]",
+    "item": "article.box",
+    "link": ".head a[href]",
+    "title": ".title",
+    "date": ".time span",
+    "summary": ".desc",
+    "pages": ".pagenavi a[href]"
+  },
+  "calendar": {
+    "domain": "samsun.edu.tr",
+    "zoneId": "Europe/Istanbul",
+    "archive": "/k/duyurular/",
+    "links": "a[href]",
+    "files": "section.section a[href], section.section iframe[src], section.section embed[src], section.section object[data]",
+    "rows": "tr",
+    "departments": [
+      {
+        "id": "teknikbilimlermyo-33",
+        "name": "Arka-Yüz Yazılım Geliştirme",
+        "prefix": "AYG",
+        "site": "https://teknikbilimlermyo.samsun.edu.tr/"
+      },
+      {
+        "id": "biyomedikalmuhendisligi",
+        "name": "Biyomedikal Mühendisliği",
+        "prefix": "BMM,MBYM",
+        "site": "https://biyomedikalmuhendisligi.samsun.edu.tr/"
+      },
+      {
+        "id": "kavakmyo-25",
+        "unit": "Mimarlık ve Şehir Planlama",
+        "name": "Coğrafi Bilgi Sistemleri",
+        "prefix": "",
+        "site": "https://kavakmyo.samsun.edu.tr/"
+      },
+      {
+        "id": "cografya",
+        "name": "Coğrafya",
+        "prefix": "COG",
+        "site": "https://cografya.samsun.edu.tr/"
+      },
+      {
+        "id": "denizcilikisletmeleri",
+        "name": "Denizcilik İşletmeleri Yönetimi",
+        "prefix": "DIY",
+        "site": "https://denizcilikisletmeleri.samsun.edu.tr/"
+      },
+      {
+        "id": "ekonomivefinans",
+        "name": "Ekonomi ve Finans",
+        "prefix": "EF,EKF",
+        "site": "https://ekonomivefinans.samsun.edu.tr/"
+      },
+      {
+        "id": "kavakmyo-26",
+        "unit": "Elektrik ve Enerji",
+        "name": "Elektrik",
+        "prefix": "ELK",
+        "site": "https://kavakmyo.samsun.edu.tr/"
+      },
+      {
+        "id": "elektrikelektronikmuhendisligi",
+        "name": "Elektrik – Elektronik Mühendisliği",
+        "prefix": "EEM,MEEM",
+        "site": "https://elektrikelektronikmuhendisligi.samsun.edu.tr/"
+      },
+      {
+        "id": "endustrimuhendisligi",
+        "name": "Endüstri Mühendisliği",
+        "prefix": "END,ENDM,ENM",
+        "site": "https://endustrimuhendisligi.samsun.edu.tr/",
+        "archive": "/k/duyuru/"
+      },
+      {
+        "id": "felsefe",
+        "name": "Felsefe",
+        "prefix": "FEL",
+        "site": "https://felsefe.samsun.edu.tr/"
+      },
+      {
+        "id": "kavakmyo-27",
+        "unit": "Elektrik ve Enerji",
+        "name": "Gaz ve Tesisatı Teknolojisi",
+        "prefix": "",
+        "site": "https://kavakmyo.samsun.edu.tr/"
+      },
+      {
+        "id": "kavakmyo-28",
+        "unit": "Mimarlık ve Şehir Planlama",
+        "name": "Harita ve Kadastro",
+        "prefix": "",
+        "site": "https://kavakmyo.samsun.edu.tr/"
+      },
+      {
+        "id": "hum",
+        "name": "Havacılık ve Uzay Mühendisliği",
+        "prefix": "HUM,UUM",
+        "site": "https://hum.samsun.edu.tr/",
+        "archive": "/k/duyuru/"
+      },
+      {
+        "id": "makinemuhendisligi",
+        "name": "Makine Mühendisliği",
+        "prefix": "MAK,MKM,MMAK",
+        "site": "https://makinemuhendisligi.samsun.edu.tr/"
+      },
+      {
+        "id": "teknikbilimlermyo-34",
+        "name": "Makine Resim ve Konstrüksiyonu",
+        "prefix": "MRK",
+        "site": "https://teknikbilimlermyo.samsun.edu.tr/"
+      },
+      {
+        "id": "kavakmyo-29",
+        "unit": "Mimarlık ve Şehir Planlama",
+        "name": "Mimari Restorasyon",
+        "prefix": "",
+        "site": "https://kavakmyo.samsun.edu.tr/"
+      },
+      {
+        "id": "mtf",
+        "name": "Mimarlık",
+        "prefix": "MIM",
+        "site": "https://mtf.samsun.edu.tr/",
+        "archive": "/k/duyurular-2/"
+      },
+      {
+        "id": "psikoloji",
+        "name": "Psikoloji",
+        "prefix": "PSI,PSK",
+        "site": "https://psikoloji.samsun.edu.tr/"
+      },
+      {
+        "id": "teknikbilimlermyo-35",
+        "name": "Raylı Sistemler Makine Teknolojisi",
+        "prefix": "",
+        "site": "https://teknikbilimlermyo.samsun.edu.tr/"
+      },
+      {
+        "id": "saglikyonetimi",
+        "name": "Sağlık Yönetimi",
+        "prefix": "SYO,SAY",
+        "site": "https://saglikyonetimi.samsun.edu.tr/"
+      },
+      {
+        "id": "teknikbilimlermyo-36",
+        "name": "Sivil Havacılık Kabin Hizmetleri",
+        "prefix": "KHZ",
+        "site": "https://teknikbilimlermyo.samsun.edu.tr/"
+      },
+      {
+        "id": "siyasetbilimi",
+        "name": "Siyaset Bilimi ve Kamu Yönetimi",
+        "prefix": "SBK",
+        "site": "https://siyasetbilimi.samsun.edu.tr/"
+      },
+      {
+        "id": "sosyoloji",
+        "name": "Sosyoloji",
+        "prefix": "SOS",
+        "site": "https://sosyoloji.samsun.edu.tr/",
+        "archive": "/k/duyurular-ve-etkinlikler/"
+      },
+      {
+        "id": "tarih",
+        "name": "Tarih",
+        "prefix": "TRH,TAR",
+        "site": "https://tarih.samsun.edu.tr/"
+      },
+      {
+        "id": "tde",
+        "name": "Türk Dili ve Edebiyatı",
+        "prefix": "TDE",
+        "site": "https://tde.samsun.edu.tr/"
+      },
+      {
+        "id": "tip",
+        "name": "Tıp",
+        "prefix": "TIP",
+        "site": "https://tip.samsun.edu.tr/"
+      },
+      {
+        "id": "uti",
+        "name": "Uluslararası Ticaret ve İşletmecilik",
+        "prefix": "UTI,UTIB",
+        "site": "https://uti.samsun.edu.tr/"
+      },
+      {
+        "id": "ucakbakimveonarim",
+        "name": "Uçak Bakım ve Onarım",
+        "prefix": "UB,UBO",
+        "site": "https://ucakbakimveonarim.samsun.edu.tr/",
+        "archive": "/k/duyuru/"
+      },
+      {
+        "id": "teknikbilimlermyo-37",
+        "name": "Uçak Teknolojisi",
+        "prefix": "",
+        "site": "https://teknikbilimlermyo.samsun.edu.tr/"
+      },
+      {
+        "id": "teknikbilimlermyo-38",
+        "name": "Uçuş Harekat Yöneticiliği",
+        "prefix": "",
+        "site": "https://teknikbilimlermyo.samsun.edu.tr/"
+      },
+      {
+        "id": "yapayzekamuhendisligi",
+        "name": "Yapay Zeka ve Veri Mühendisliği",
+        "prefix": "YZVM,YZV",
+        "site": "https://yapayzekamuhendisligi.samsun.edu.tr/"
+      },
+      {
+        "id": "kavakmyo-30",
+        "unit": "İnşaat",
+        "name": "Yapı Denetimi",
+        "prefix": "YDP",
+        "site": "https://kavakmyo.samsun.edu.tr/"
+      },
+      {
+        "id": "yazilimmuhendisligi",
+        "name": "Yazılım Mühendisliği",
+        "prefix": "YZM",
+        "site": "https://yazilimmuhendisligi.samsun.edu.tr/"
+      },
+      {
+        "id": "teknikbilimlermyo-39",
+        "name": "Ön-Yüz Yazılım Geliştirme",
+        "prefix": "OYG",
+        "site": "https://teknikbilimlermyo.samsun.edu.tr/"
+      },
+      {
+        "id": "meteoroloji",
+        "name": "İklim Bilimi ve Meteoroloji Mühendisliği",
+        "prefix": "MET,MM,IBMM",
+        "site": "https://meteoroloji.samsun.edu.tr/",
+        "archive": "/k/duyuru/"
+      },
+      {
+        "id": "ilahiyat",
+        "name": "İlahiyat",
+        "prefix": "ILH",
+        "site": "https://ilahiyat.samsun.edu.tr/",
+        "archive": "/k/duyurular-haberler/"
+      },
+      {
+        "id": "iletisimtasarim",
+        "name": "İletişim Tasarımı ve Yönetimi",
+        "prefix": "ITY",
+        "site": "https://iletisimtasarim.samsun.edu.tr/"
+      },
+      {
+        "id": "mutercim-tercumanlik",
+        "name": "İngilizce Mütercim ve Tercümanlık",
+        "prefix": "IMT",
+        "site": "https://mutercim-tercumanlik.samsun.edu.tr/"
+      },
+      {
+        "id": "kavakmyo-31",
+        "unit": "İnşaat",
+        "name": "İnşaat Teknolojisi",
+        "prefix": "ITP,INS",
+        "site": "https://kavakmyo.samsun.edu.tr/"
+      },
+      {
+        "id": "kavakmyo-32",
+        "unit": "Motorlu Araçlar ve Ulaştırma Teknolojileri",
+        "name": "İş Makineleri Operatörlüğü",
+        "prefix": "",
+        "site": "https://kavakmyo.samsun.edu.tr/"
+      }
+    ]
+  },
   "pages": {
     "transcript": {
       "menu": {
@@ -129,7 +405,16 @@
         "detailSummaryExamHeaderSelector": ":is(th, td):matches((?iu)^\\s*(?:Sınav(?: Adı| Türü| Tipi)?|Değerlendirme)\\s*$)",
         "detailSummaryAverageHeaderSelector": ":is(th, td):matches((?iu)^\\s*(?:(?:Sınava\\s+Giren(?:lerin|\\s+(?:Öğrencilerin|Öğr\\.))?|Sınıf|Sınav)\\s+)?(?:Not\\s+)?Ortalama(?:sı)?\\s*$|^\\s*(?:S\\.\\s*)?Ort\\.?\\s*$)",
         "detailKeyValueAverageSelector": ":is(td, th):matches((?iu)ortalama|\\bort\\.?\\b)",
-        "detailSectionTypes": {"midterm": "(?iu)^(?!.*\\bmazeret\\b).*\\b(?:vize|ara\\s*s[ıi]nav[ıi]?)\\b", "final": "(?iu)^(?!.*\\bmazeret\\b).*\\b(?:final|yarıyıl sonu)\\b", "makeup": "(?iu)^(?!.*\\bmazeret\\b).*\\b(?:büt|bütünleme)\\b", "mazeret": "(?iu)\\bmazeret\\b"},
+        "detailSectionTypes": {
+          "midterm": "(?iu)^(?!.*\\bmazeret\\b).*\\b(?:vize|ara\\s*s[ıi]nav[ıi]?)\\b",
+          "final": "(?iu)^(?!.*\\bmazeret\\b).*\\b(?:final|yarıyıl sonu)\\b",
+          "makeup": "(?iu)^(?!.*\\bmazeret\\b).*\\b(?:büt|bütünleme)\\b",
+          "mazeret": "(?iu)\\b(?:mazeret|maz)\\b\\.?",
+          "ödev": "(?iu)^(?:\\d+[\\s.:\\-–]*)?[öo]dev(?:[\\s.:\\-–]*\\d+)?[\\s.:]*$",
+          "proje": "(?iu)^(?:\\d+[\\s.:\\-–]*)?proje(?:[\\s.:\\-–]*\\d+)?[\\s.:]*$",
+          "uygulama": "(?iu)^(?:\\d+[\\s.:\\-–]*)?uygulama(?:[\\s.:\\-–]*\\d+)?[\\s.:]*$",
+          "kısa sınav": "(?iu)^(?:\\d+[\\s.:\\-–]*)?(?:kısa\\s*s[ıi]nav|quiz)(?:[\\s.:\\-–]*\\d+)?[\\s.:]*$"
+        },
         "detailParticipantTableSelector": "table[data-exam-participants], table.exam-participants, table:has(:is(th, td):matches((?iu)^\\s*(?:Sınav Puanı|Sınav Notu|Puan)\\s*$))",
         "detailParticipantScoreHeaderSelector": ":is(th, td):matches((?iu)^\\s*(?:Sınav Puanı|Sınav Notu|Puan|Not)\\s*$)",
         "detailFrequencyHeaderSelector": ":is(th, td):matches((?iu)^\\s*(?:Frekans|Adet|Öğrenci Sayısı|Kişi Sayısı)\\s*$)",
@@ -162,6 +447,27 @@
         "creditsHeader": "th:matchesOwn((?iu)^\\s*(?:Yerel\\s+)?Kredi\\s*$)",
         "ectsHeader": "th:matchesOwn((?iu)^\\s*AKTS\\s*$)",
         "status": "td:eq(7)"
+      }
+    },
+    "demoCalendar": {
+      "path": "/demo/sinav_takvimi.html",
+      "selectors": {
+        "contentSignature": "#cmbSinavTipi, #grdGenel:has(th:matches((?iu)Sınav Adı))",
+        "form": "form#form1",
+        "fields": "input[type=hidden][name], select[name]",
+        "term": "#cmbDonemler option[selected]",
+        "pageControl": "#grdGenel_cmb_PageSelector",
+        "table": "#grdGenel",
+        "header": "th:matches((?iu)Sınav Adı)",
+        "rows": "tr:has(> td:eq(6))",
+        "code": "td:eq(1)",
+        "course": "td:eq(2)",
+        "exam": "td:eq(3)",
+        "date": "td:eq(4)",
+        "pendingPattern": "(?iu)[^a-zçğıöşü0-9]*(?:sınav )?(?:tarihi? )?(?:henüz )?(?:açıklanmadı|belirlenmedi|planlanmadı)[^a-zçğıöşü0-9]*",
+        "room": "td:eq(6)",
+        "empty": "#grdGenel td[colspan]:matches((?iu)^\\s*(?:kayıt|sınav)(?:\\s+bilgisi)?\\s+(?:bulunamadı|bulunmamaktadır|yoktur)[.!]?\\s*$)",
+        "zoneId": "Europe/Istanbul"
       }
     },
     "schedule": {

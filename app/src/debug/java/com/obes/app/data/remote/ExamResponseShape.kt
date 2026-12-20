@@ -40,7 +40,7 @@ internal fun reportExamResponseShape(slot: AccountSlot, html: String) {
             val label = row.child(0)
             val labelShape = cellShape(label)
             val value = cellShape(row.child(1))
-            if (labelShape.contains("-AVG") || (value == "D-BLANK" && "-EXAM" in labelShape)) {
+            if (labelShape.contains("-AVG") || (value == "D-BLANK" && ("-EXAM" in labelShape || '%' in label.text()))) {
                 vocabulary(label.text()) + "-" + value
             } else null
         }.take(12).joinToString("/")
@@ -51,6 +51,8 @@ internal fun reportExamResponseShape(slot: AccountSlot, html: String) {
 private val vocabularyTokens = Regex("[\\p{L}]+|\\d+(?:[.,]\\d+)?")
 private val vocabularyLabels = mapOf(
     "ara" to "ARA", "arasınav" to "ARASINAV", "vize" to "VIZE", "final" to "FINAL", "bütünleme" to "BUT",
+    "ödev" to "ODEV", "odev" to "ODEV", "proje" to "PROJE", "quiz" to "QUIZ", "uygulama" to "UYGULAMA",
+    "kısa" to "KISA", "laboratuvar" to "LAB", "sunum" to "SUNUM", "ilan" to "ILAN",
     "mazeret" to "MAZERET", "sınav" to "SINAV", "sınavı" to "SINAVI", "sınava" to "SINAVA", "sınavın" to "SINAVIN",
     "giren" to "GIREN", "girenlerin" to "GIRENLERIN", "öğrenci" to "OGRENCI", "öğrencilerin" to "OGRENCILERIN",
     "not" to "NOT", "notu" to "NOTU", "ortalama" to "ORTALAMA", "ortalaması" to "ORTALAMASI", "ort" to "ORT",

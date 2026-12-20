@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.obes.app.data.background.GradeSyncSchedule
+import com.obes.app.data.background.ExamReminderSchedule
+import com.obes.app.domain.academic.AccountSlot
 import com.obes.app.data.profile.LocalPreferencesStore
 import dagger.hilt.android.HiltAndroidApp
 import java.io.IOException
@@ -22,10 +24,13 @@ class ObesApp : Application(), Configuration.Provider {
     @Inject lateinit var workerFactory: HiltWorkerFactory
     @Inject lateinit var preferences: LocalPreferencesStore
     @Inject lateinit var gradeSchedule: GradeSyncSchedule
+    @Inject internal lateinit var examSchedule: ExamReminderSchedule
 
     override fun onCreate() {
         super.onCreate()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        for (slot in AccountSlot.entries) scope.launch { examSchedule.observe(slot) }
+        scope.launch {
             preferences.data.map { it.gradeCheckInterval }
                 .distinctUntilChanged()
                 .catch { if (it !is IOException) throw it }

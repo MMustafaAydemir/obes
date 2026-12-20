@@ -16,6 +16,8 @@ local.properties
 .agents/
 .aws/
 /fixtures/
+/proliz_inceleme/
+/obes-v*-release.apk*
 *.jks
 *.keystore
 *.p12

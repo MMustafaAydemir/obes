@@ -24,6 +24,7 @@ data class StudentAccountEntity(
     val gradeFingerprint: String? = null,
     val localAveragesJson: String? = null,
     val lastAnnouncementsSyncAt: Long? = null,
+    val examCalendarJson: String? = null,
 )
 
 @Entity(

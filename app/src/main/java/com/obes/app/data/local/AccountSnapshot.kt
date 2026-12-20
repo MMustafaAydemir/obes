@@ -11,6 +11,8 @@ data class AccountSnapshot(
     val enrollments: List<EnrollmentSnapshot>,
     @Relation(parentColumn = "id", entityColumn = "accountId")
     val announcements: List<AnnouncementEntity> = emptyList(),
+    @Relation(parentColumn = "id", entityColumn = "accountId")
+    val publicPages: List<PublicPageEntity> = emptyList(),
 )
 
 data class EnrollmentSnapshot(

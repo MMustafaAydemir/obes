@@ -32,6 +32,7 @@ value class SyncErrorCode private constructor(val value: String) {
         internal val LOGIN_REJECTED_OTHER = SyncErrorCode("LOGIN_REJECTED_OTHER")
         internal val DIRECT_LOGIN_TRIGGERED = SyncErrorCode("DIRECT_LOGIN_TRIGGERED")
         internal val DIRECT_LOGIN_CAPTCHA_READY = SyncErrorCode("DIRECT_LOGIN_CAPTCHA_READY")
+        internal val EXAM_AVG_AUTO_SAVED = SyncErrorCode("EXAM_AVG_AUTO_SAVED")
         internal val EXAM_AVG_INLINE_PARSED = SyncErrorCode("EXAM_AVG_INLINE_PARSED")
         internal val EXAM_AVG_DETAIL_FETCHED = SyncErrorCode("EXAM_AVG_DETAIL_FETCHED")
         internal val EXAM_AVG_NO_TRIGGER = SyncErrorCode("EXAM_AVG_NO_TRIGGER")

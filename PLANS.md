@@ -78,6 +78,61 @@ Canlı OBS giriş başarı yolu Samsun profilinde düzenlenebilir. Cihaz kabul t
 
 **MVP tamamlandı.** Faz 5 cihaz kontrolü güncelleme ve soğuk açılışla sınırlıydı. Bildirim davranışları birim testleriyle doğrulandı. Arka plan kontrolü varsayılan olarak kapalıdır.
 
+## Faz 6 · Oturum durumunu ayırma ve yarım kalan işlemi sürdürme
+
+- [x] Zorunlu çerez eksikliği ile OBS'nin oturumu sonlandırmasını Room'da ayrı durumlar olarak sakla. Önbelleği ve son tam eşitleme zamanını koru. Bağlantı hatasında yeniden giriş isteme.
+- [x] Arka planda gerekli çerezleri hesap kilidi altında denetle. Yeniden giriş gerektiğinde ilgili hesabın kontrolünü bildirim göndermeden durdur. Diğer hesabın kontrolüne devam et.
+- [x] Aynı hesapta hızlı giriş başarıyla tamamlanınca açık sınav ayrıntısını, duyuruyu veya duyuru listesini yeniden yükle. İkinci oturum hatasında otomatik giriş döngüsü başlatma.
+- [x] 18 Aralık 2026 tarihinde 148 çevrimdışı birim testi, debug APK derlemesi ve release Kotlin derlemesi başarılı.
+- [x] İmza uyuşmazlığı nedeniyle kullanıcının onayıyla ayrı `com.obes.app.debug` paketini kur. ADB ve Mobile MCP ile bellekteki sentetik Room kayıtlarında iki uyarıyı, önbelleği ve yeniden giriş düğmesini doğrula.
+- [x] Kullanıcının giriş yaptığı test sürümünde beş akademik sekmeyi, süreci kapatıp açtıktan sonra önbelleği, canlı tam eşitlemeyi ve sınav ortalaması isteğini doğrula. Duyuru listesi boştu.
+
+**Açık nokta** Gerçek OBS oturumu test sırasında sona ermedi. Güvenlik koduyla yenileme ve ayrıntıya devam etme birim testleriyle sınandı. Sunucu oturum ömrü değişmedi. Canlı hesapta doğal zaman aşımından sonraki akış henüz doğrulanmadı.
+
+## Faz 7 · Sınav takvimi ve hatırlatıcılar
+
+- [x] Samsun profilinde Sınav Takvimi menüsünü, WebForms sayfalamayı ve seçili dönemi destekle. Tarihi açıklanmayan sınavlarla eksik saat ve salon alanlarını sentetik örneklerle doğrula.
+- [x] Room 9 → 10 geçişiyle her hesabın son takvimini ve eşitleme zamanını sakla. Hatalı sayfada son başarılı verileri koru. Not kontrolü takvimi yenilemesin.
+- [x] Program ekranına Dersler ve Sınavlar seçimini, bağımsız yenilemeyi, hızlı giriş sonrası devam etmeyi ve sentetik Demo takvimini ekle.
+- [x] Bölüm başına isteğe bağlı WorkManager hatırlatıcılarını ve bildirimin ilgili bölüm takvimine yönlendirilmesini ekle. Varsayılan kapalı. Saat bilgisi olmayan sınavlara iş planlama.
+- [x] 18 Aralık 2026 tarihinde 156 çevrimdışı birim testi, debug derlemesi ve release Kotlin derlemesi başarılı. USB cihazdaki OBES Test kurulumu hesap verileri korunarak güncellendi. Gerçek Samsun hesabında takvim okuma, önbellekten tekrar açma, seçenekler ve manuel yenileme doğrulandı. Sentetik WorkManager işleriyle planlama, tekilleştirme, taşıma ve iptal cihazda doğrulandı.
+
+**Açık nokta** Gerçek bildirim teslimi ve bildirime dokunarak açılış fiziksel cihazda denenmedi. Kullanıcının bildirim izni ve hatırlatma tercihi değiştirilmedi. Bu fazdaki OBS takvim kaynağı Faz 7.1 ile değiştirildi.
+
+## Faz 7.1 · Bölüm sitelerinden sınav takvimi
+
+- [x] Samsun profilinde 40 program ve 27 duyuru kaynağı tanımla. Ders kodlarından öneri üret, kullanıcının onayladığı bölümü her gerçek hesap için ayrı sakla.
+- [x] OBS çerezlerini kullanmadan üniversitenin HTML, Excel ve metin içeren PDF belgelerini, doğrudan bağlantı verdiği herkese açık Google Docs ve Sheets dosyalarını oku. Demo sentetik veride kalsın.
+- [x] Güncel dönem ve derslerle eşleştir. Son başarılı zamanı, kısmi okumaları, tarih ve saat değişikliğini, süreyi ve resmî duyuruları göster. Eski OBS takviminin hatırlatıcılarını geçersiz kıl.
+- [x] 165 çevrimdışı test, debug APK ve release Kotlin derlemesi başarılı. Cihazdaki bölüm bazlı örnekleri ve doğrulanamayan programları [test raporunda](docs/samsun-sinav-takvimi-test-raporu.md) kaydet.
+
+## Faz 7.2 · Uygulama içi sınav filtreleri
+
+- [x] Tümü, Vize, Final, Bütünleme ve Mazeret seçeneklerini yerel kayıtlarla çalıştır. Kaynağı metin olarak göster. Bölüm ve hatırlatma seçeneklerini takvim ayarlarında topla.
+- [x] Sınav kartlarına kalan süreyi ekle. Eksik veriler için uygulama içinde yeniden deneme sun.
+- [x] 168 çevrimdışı test, debug derlemesi ve release Kotlin derlemesi geçti. OBES Test üzerinde beş filtre ve dört sınav türünden örnekler doğrulandı.
+
+## Faz 7.3 · OBS, bölüm ve üniversite duyuruları
+
+- [x] OBS ayrıntılarını ve okunma durumunu koru. Ayrı Bölüm ve Üniversite sekmelerinde başlıkları göster. Tarih, kaynak, varsa özet ve duyuru bağlantısını pencerede sun.
+- [x] Takvimle ortak bölüm seçimini ve çerezsiz arşiv erişimini kullan. Room 10 → 11 ile ayrı sayfa önbelleğini, yenilemeyi, sayfalamayı ve sentetik Demo verilerini ekle.
+- [x] 175 çevrimdışı test, debug derlemesi ve release Kotlin derlemesi geçti. Telefonun uygulama içi testinde 28 arşiv, iki kaynağın sayfalanması ve yeniden açılış doğrulandı. [Arşiv test raporu](docs/samsun-duyuru-test-raporu.md)
+- [x] 19 Aralık 2026 tarihinde OBES Test'te üç sekme, iki web kaynağının ayrıntı pencereleri, pencere kapanınca liste konumu, üniversite duyurularını yenileme ve ek sayfa yükleme dokunarak doğrulandı. OBS listesi boştu. Harici tarayıcı açılmadı.
+
+## Faz 7.4 · Sınav ortalamaları
+
+- [x] Sınav kimliklerini koruyarak vize, mazeret ve numaralı sınav başlıklarını eşleştir. Belirsiz eşleşmelerde başka bir sınavın ortalamasını gösterme.
+- [x] İstatistik sayfasına erişilemediğinde veya yanıt okunamadığında, doğrulanmış boş ortalamadan farklı bir mesaj göster.
+- [x] 180 çevrimdışı test, debug APK ve release Kotlin derlemesi geçti. OBES Test üzerinde iki hesabın OBS yenilemesini, mazeret ve normal vize ayrımını ve güncelleme sonrası önbelleği doğrula. Numaralı sınavlar sentetik örneklerle sınandı.
+
+## Faz 7.5 · Notlarla birlikte sınıf ortalamaları
+
+- [x] Notları Room’a kaydettikten sonra dersin ortak istatistik yanıtını sınavlar arasında paylaş. Manuel yenilemede güncel dönemi, tüm not eşitlemelerinde eksik ortalamaları ve puanı değişen sınavları kontrol et.
+- [x] Notlar ekranında ortalamaları puanların altında göster. Eski değerleri bağlantı hatalarında koru. Ödev, proje, kısa sınav ve uygulama başlıklarını ayrı eşleştir.
+- [x] 184 çevrimdışı test, debug APK ve release Kotlin derlemesi geçti. OBES Test’te iki hesapta genel yenileme, geçmiş dönemlerin tamamlanması ve sınav penceresi açmadan liste güncellemesi doğrulandı. Periyodik kontrol akışı çevrimdışı test edildi.
+
+- [x] 20 Aralık 2026 tarihinde uygulama işlemi kapandıktan sonra gecikmeli WorkManager görevinin iki hesabı kontrol ettiğini doğrula. [Arka plan cihaz testi](docs/arka-plan-not-test-raporu.md)
+
 ## Yayın öncesi mahremiyet denetimi
 
 Yayımlanacak parser ve Demo örnekleri sentetik HTML ile yeniden oluşturuldu. Yukarıdaki cihaz ve fixture sonuçları, ilgili fazların o tarihteki verilerini anlatır. Kök çalışma fixture dizini, kişisel IDE/Codex ayarları ve yerel SDK/imza dosyaları Git dışında kalır.

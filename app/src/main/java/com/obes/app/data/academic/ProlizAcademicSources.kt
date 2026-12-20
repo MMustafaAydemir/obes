@@ -7,6 +7,7 @@ import com.obes.app.data.remote.ObsAccessException
 import com.obes.app.data.remote.ObsRequestTrace
 import com.obes.app.data.remote.SessionExpiredException
 import com.obes.app.data.remote.SyncDiagnostic
+import com.obes.app.data.remote.WebFormsAction
 import com.obes.app.data.remote.WebFormsPage
 import com.obes.app.data.remote.WebFormsPostBackClient
 import com.obes.app.data.remote.examTransportException
@@ -30,7 +31,7 @@ internal class ProlizObsAcademicSource @Inject constructor(
 ) : ObsAcademicSource {
     override suspend fun fetch(account: StudyAccount.Real, profile: UniversityProfile): AcademicSnapshot =
         withContext(Dispatchers.IO) {
-            val client = clients.create(profile, account.localId)
+            val client = clients.createWithSession(profile, account.localId)
             val attendanceParser = AttendanceParser(profile.pages.getValue("attendance"))
             val grades = client.gradeTerms(profile)
             val attendance = client.terms("attendance") { term, first ->
@@ -101,41 +102,48 @@ internal class ProlizObsAcademicSource @Inject constructor(
         return value
     }
 
+    override suspend fun hasProtectedAccess(account: StudyAccount.Real, profile: UniversityProfile): Boolean =
+        withContext(Dispatchers.IO) {
+            val page = clients.createWithSession(profile, account.localId).open("grades")
+            page.parse { GradeParser(definition).parse(html) }
+            true
+        }
+
     override suspend fun fetchGrades(account: StudyAccount.Real, profile: UniversityProfile): AcademicSnapshot =
         withContext(Dispatchers.IO) {
-            val client = clients.create(profile, account.localId)
+            val client = clients.createWithSession(profile, account.localId)
             val grades = client.gradeTerms(profile)
             assembleSnapshot(grades, schedule = null, attendance = emptyList()).copy(gradesOnly = true)
         }
 
-    override suspend fun fetchExamAverage(
-        account: StudyAccount.Real, profile: UniversityProfile, course: CourseId, examId: String,
+    override suspend fun fetchExamAverages(
+        account: StudyAccount.Real, profile: UniversityProfile, course: CourseId, examIds: Set<String>,
         savePostBack: suspend (List<String>, ExamPostBack) -> Unit,
-    ): ExamAverageLookup = withContext(Dispatchers.IO) {
+    ): Map<String, ExamAverageLookup> = withContext(Dispatchers.IO) {
         val client = clients.createExamStatistics(profile, account.localId)
         try {
-            client.readExamAverage(profile, course, examId, savePostBack)
+            client.readExamAverages(profile, course, examIds, savePostBack)
         } catch (failure: IOException) {
             val transport = examTransportException(failure)
             if ((failure as? ObsAccessException)?.trace?.status != null ||
                 (transport !is SocketException && transport !is EOFException)
             ) throw failure
             kotlinx.coroutines.delay(400)
-            client.readExamAverage(profile, course, examId, savePostBack)
+            client.readExamAverages(profile, course, examIds, savePostBack)
         }
     }
 
-    private suspend fun WebFormsPostBackClient.readExamAverage(
-        profile: UniversityProfile, course: CourseId, examId: String,
+    private suspend fun WebFormsPostBackClient.readExamAverages(
+        profile: UniversityProfile, course: CourseId, examIds: Set<String>,
         savePostBack: suspend (List<String>, ExamPostBack) -> Unit,
-    ): ExamAverageLookup {
-        val definition = profile.pages["grades"] ?: return ExamAverageLookup.NoTrigger()
-        if (definition.examStatistics == null) return ExamAverageLookup.NoTrigger()
+    ): Map<String, ExamAverageLookup> {
+        val definition = profile.pages["grades"] ?: return emptyMap()
+        if (definition.examStatistics == null) return emptyMap()
         val parser = GradeParser(definition)
         val initial = open("grades")
         val control = initial.parse { control("termControl") }
         val page = if (control != null && control.selected != course.term) {
-            if (course.term !in control.remaining) return ExamAverageLookup.NoTrigger()
+            if (course.term !in control.remaining) return emptyMap()
             choose(initial, "termControl", course.term)
         } else initial
         val row = page.parse { parser.parse(html).expectTerm(course.term) }.items.singleOrNull {
@@ -146,18 +154,26 @@ internal class ProlizObsAcademicSource @Inject constructor(
             savePostBack(exams.filter { it.exam.postBack == postBack }.map { it.exam.id }, postBack)
         }
         val courseHasTrigger = exams.any { it.action != null }
-        val exam = exams.singleOrNull { it.exam.id == examId } ?: return ExamAverageLookup.NoTrigger(courseHasTrigger)
-        exam.action?.let { action ->
-            val detail = openDetail(page, action)
-            val parsed = detail.parse { parser.inspectDetail(html, examId, exam.examScoped) }
+        // A single course popup often contains every exam, including the excused session.
+        val details = mutableMapOf<WebFormsAction, WebFormsPage>()
+        return examIds.associateWith { id ->
+            val exam = exams.singleOrNull { it.exam.id == id }
+                ?: return@associateWith ExamAverageLookup.NoTrigger(courseHasTrigger)
+            val inline = exam.exam.classAverage?.let { FetchedExamAverage(it, inline = true) }
+            val action = exam.action ?: return@associateWith inline ?: ExamAverageLookup.NoTrigger(courseHasTrigger)
+            val detail = details.getOrPut(action) { openDetail(page, action) }
+            val parsed = detail.parse { parser.inspectDetail(html, id, exam.examScoped) }
             reportDetailResponse(detail.responseStatus, detail.isDelta, false, parsed.tableCount, parsed.availableTypes)
-            parsed.average?.let { return FetchedExamAverage(it.value, inline = false, computed = it.computed) }
-            reportUnparsedDetail(detail)
-            return exam.exam.classAverage?.let { FetchedExamAverage(it, inline = true) }
-                ?: ExamAverageLookup.ParseMiss(parsed.availableTypes)
+            when {
+                parsed.average != null -> FetchedExamAverage(parsed.average.value, inline = false, computed = parsed.average.computed)
+                inline != null -> inline
+                parsed.unpublished -> ExamAverageLookup.Unpublished
+                else -> {
+                    reportUnparsedDetail(detail)
+                    ExamAverageLookup.ParseMiss(parsed.availableTypes)
+                }
+            }
         }
-        return exam.exam.classAverage?.let { FetchedExamAverage(it, inline = true) }
-            ?: ExamAverageLookup.NoTrigger(courseHasTrigger)
     }
 
     private suspend fun WebFormsPostBackClient.gradeTerms(profile: UniversityProfile): List<ProlizTermPage<ProlizGrade>> {
@@ -199,6 +215,14 @@ internal class BundledDemoAcademicSource @Inject constructor(
         return withContext(Dispatchers.IO) { readDemoSnapshot(fixtureProfile) { name ->
             assets.open("demo/$name.html").bufferedReader().use { it.readText() }
         } }
+    }
+
+    override suspend fun loadCalendar(profile: UniversityProfile): ExamCalendar = withContext(Dispatchers.IO) {
+        val page = profiles.load().first { it.id == "samsun-universitesi" }.pages.getValue("demoCalendar")
+        val parsed = ExamCalendarParser(page).parse(
+            assets.open("demo/sinav_takvimi.html").bufferedReader().use { it.readText() },
+        )
+        ExamCalendar(parsed.term.key, parsed.term.label, page.selectors.getValue("zoneId"), parsed.items, 0L)
     }
 
     override suspend fun loadAnnouncements(profile: UniversityProfile): List<Announcement> {

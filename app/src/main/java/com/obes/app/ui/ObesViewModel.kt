@@ -39,6 +39,13 @@ enum class ObesTab(val label: String) {
     SUMMARY("Özet"), GRADES("Notlar"), SCHEDULE("Program"), ATTENDANCE("Devamsızlık"), ANNOUNCEMENTS("Duyurular"), SETTINGS("Ayarlar"),
 }
 
+private sealed interface RecoveryTarget {
+    data object Academics : RecoveryTarget
+    data object Announcements : RecoveryTarget
+    data class Detail(val selection: AnnouncementSelection) : RecoveryTarget
+    data class Exam(val request: ExamRequest) : RecoveryTarget
+}
+
 internal data class AnnouncementDialogUi(val item: Announcement, val loading: Boolean, val notice: String?)
 
 private data class AnnouncementSelection(
@@ -49,6 +56,8 @@ private data class AnnouncementSelection(
 
 data class AcademicControls(
     val tab: ObesTab = ObesTab.SUMMARY,
+    val showExams: Boolean = false,
+    val announcementSource: AnnouncementSourceType = AnnouncementSourceType.OBS,
     val term: String? = null,
     val simulator: Boolean = false,
     val basis: CreditBasis = CreditBasis.LOCAL,
@@ -111,7 +120,7 @@ internal data class ExamDialogUi(
     val course: Course,
     val exam: PublishedExam,
     val realAccount: Boolean,
-    val sessionExpired: Boolean,
+    val session: SessionStatus,
     val loading: Boolean,
     val notice: String?,
     val connectionError: Boolean,
@@ -125,6 +134,7 @@ private class ExamSelection(val account: StudyAccount, val courseId: CourseId, v
 
 private data class ExamRequest(
     val selection: ExamSelection,
+    val forced: Boolean = false,
     val loading: Boolean = false,
     val notice: String? = null,
     val connectionError: Boolean = false,
@@ -139,7 +149,7 @@ internal class NativeLoginUi(
     val target: NativeLoginTarget? = null,
 )
 
-internal enum class QuickReAuthPhase { LOADING, READY, VERIFYING }
+internal enum class QuickReAuthPhase { CHOOSE_METHOD, LOADING, READY, VERIFYING }
 
 internal class QuickReAuthUi(
     val phase: QuickReAuthPhase,
@@ -151,6 +161,7 @@ sealed interface ObesEvent {
     data object ShowHome : ObesEvent
     data object ShowLogin : ObesEvent
     data object ShowBrowser : ObesEvent
+    data object ShowEDevlet : ObesEvent
     data class Message(val text: String) : ObesEvent
 }
 
@@ -180,6 +191,7 @@ class ObesViewModel @Inject constructor(
     internal val nativeLogin = native.asStateFlow()
     private val quick = MutableStateFlow<QuickReAuthUi?>(null)
     internal val quickReAuth = quick.asStateFlow()
+    private var quickTarget: RecoveryTarget = RecoveryTarget.Academics
     private var quickAccount: StudyAccount.Real? = null
     private var quickAttempt: NativeLoginAttempt? = null
     private var quickJob: Job? = null
@@ -218,7 +230,7 @@ class ObesViewModel @Inject constructor(
         val course = state.cached.data.courses.find { it.id == selection.courseId } ?: return@combine null
         val exam = course.exams.find { it.id == selection.examId } ?: return@combine null
         ExamDialogUi(course, exam, selection.account is StudyAccount.Real,
-            state.cached.sync.session == SessionStatus.EXPIRED, request.loading, request.notice, request.connectionError)
+            state.cached.sync.session, request.loading, request.notice, request.connectionError)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     internal val announcementDialog = combine(state, announcementSelection) { state, selection ->
@@ -256,14 +268,18 @@ class ObesViewModel @Inject constructor(
     }
     fun setTheme(mode: ThemeMode) = changePreferences { it.copy(theme = mode) }
     fun setDynamic(value: Boolean) = changePreferences { it.copy(dynamicColor = value) }
+    fun setFullBackgroundSync(enabled: Boolean) = changePreferences { it.copy(fullBackgroundSync = enabled) }
     fun setGradeInterval(interval: GradeCheckInterval) = changePreferences { it.copy(gradeCheckInterval = interval) }
-    fun openNotificationGrades(slot: AccountSlot = AccountSlot.PRIMARY) {
+    fun setExamReminder(account: StudyAccount.Real, value: ExamReminder) =
+        changePreferences { it.withReminder(account, value) }
+
+    fun openNotificationGrades(slot: AccountSlot = AccountSlot.PRIMARY, exams: Boolean = false) {
         viewModelScope.launch {
             val current = stored.filterNotNull().first()
             val account = current.account(slot) ?: return@launch
             perform("Bölüm açılamadı.") {
                 if (stored.value?.account(slot) != account) return@perform
-                changeWorkspace(slot, showGrades = true)
+                changeWorkspace(slot, destination = if (exams) ObesTab.SCHEDULE else ObesTab.GRADES)
             }
         }
     }
@@ -274,12 +290,12 @@ class ObesViewModel @Inject constructor(
         perform("Bölüm açılamadı.") { changeWorkspace(slot) }
     }
 
-    private suspend fun changeWorkspace(slot: AccountSlot, showGrades: Boolean = false) {
+    private suspend fun changeWorkspace(slot: AccountSlot, destination: ObesTab? = null) {
         closeExam()
         clearNativeLogin()
         preferences.update { it.copy(activeSlot = slot, demoProfile = null) }
         val next = stored.filterNotNull().first { it.activeSlot == slot && it.demoProfile == null }
-        if (showGrades) controls.update { it + (next.active to (it[next.active] ?: AcademicControls()).copy(tab = ObesTab.GRADES)) }
+        if (destination != null) updateControls { it.copy(tab = destination, showExams = destination == ObesTab.SCHEDULE) }
         if (next.real == null) loadNativeChallenge(slot)
         messages.emit(if (next.real == null) ObesEvent.ShowLogin else ObesEvent.ShowHome)
     }
@@ -294,6 +310,8 @@ class ObesViewModel @Inject constructor(
         if (tab != ObesTab.ANNOUNCEMENTS) closeAnnouncement()
         updateControls { it.copy(tab = tab) }
     }
+    fun showExams(show: Boolean) = updateControls { it.copy(showExams = show) }
+
     fun selectTerm(term: String) {
         if (term != state.value.term) closeExam()
         updateControls { it.copy(term = term) }
@@ -330,11 +348,42 @@ class ObesViewModel @Inject constructor(
         examRequest.value = null
     }
 
+    internal fun selectAnnouncementSource(source: AnnouncementSourceType) {
+        closeAnnouncement()
+        updateControls { it.copy(announcementSource = source) }
+    }
+
+    internal data class PublicScope(val account: StudyAccount, val source: AnnouncementSourceType, val department: String?)
+    private val publicFailure = MutableStateFlow<PublicScope?>(null)
+    internal val publicError = publicFailure.asStateFlow()
+
+    internal fun refreshPublic(manual: Boolean = false, append: Boolean = false) {
+        val current = state.value
+        val profile = current.profile ?: return
+        val account = current.preferences.active ?: return
+        val source = current.controls.announcementSource
+        if (source == AnnouncementSourceType.OBS || current.controls.tab != ObesTab.ANNOUNCEMENTS) return
+        val department = current.cached.examCalendar?.departmentId.takeIf { source == AnnouncementSourceType.DEPARTMENT }
+        if (account is StudyAccount.Real && source == AnnouncementSourceType.DEPARTMENT && department == null) {
+            messages.tryEmit(ObesEvent.Message("Önce bölümünüzü onaylayın."))
+            return
+        }
+        val scope = PublicScope(account, source, department)
+        perform("Duyurular yüklenemedi.") {
+            if (stored.value?.active != account) return@perform
+            when (val result = repository.refreshPublicAnnouncements(account, profile, source, department, manual, append)) {
+                is SyncResult.Unavailable -> publicFailure.value = scope
+                is SyncResult.Updated -> publicFailure.update { if (it == scope) null else it }
+                else -> if (manual || append) notifySync(result)
+            }
+        }
+    }
+
     internal fun ensureAnnouncements() {
         val current = state.value
         val account = current.preferences.active as? StudyAccount.Real ?: return
         if (current.busy || current.profile?.announcements == null || current.cached.announcements.lastSuccessAt != null ||
-            current.cached.sync.session == SessionStatus.EXPIRED || !attemptedAnnouncements.add(account)) return
+            current.cached.sync.session.requiresLogin || !attemptedAnnouncements.add(account)) return
         refreshAnnouncements(manual = false)
     }
 
@@ -347,10 +396,10 @@ class ObesViewModel @Inject constructor(
         val real = account as? StudyAccount.Real
         val profile = current.profile
         val requiresDetail = item.content == null && item.hasDetail && real != null && profile != null
-        val load = requiresDetail && online && current.cached.sync.session != SessionStatus.EXPIRED
+        val load = requiresDetail && online && !current.cached.sync.session.requiresLogin
         val notice = when {
             !requiresDetail || load -> null
-            current.cached.sync.session == SessionStatus.EXPIRED -> "Ayrıntıyı görmek için OBS oturumunu yenileyin."
+            current.cached.sync.session.requiresLogin -> "Ayrıntıyı görmek için OBS oturumunu yenileyin."
             else -> "Ayrıntı çevrimdışı kullanılamıyor."
         }
         val selection = AnnouncementSelection(account, externalKey, loading = load, notice = notice)
@@ -362,9 +411,15 @@ class ObesViewModel @Inject constructor(
                 if (announcementSelection.value === selection) messages.tryEmit(ObesEvent.Message("Okundu bilgisi kaydedilemedi."))
             }
         }
-        if (load) announcementJob = viewModelScope.launch {
+        if (load) loadAnnouncementDetail(real, profile, selection)
+    }
+
+    private fun loadAnnouncementDetail(
+        account: StudyAccount.Real, profile: UniversityProfile, selection: AnnouncementSelection,
+    ) {
+        announcementJob = viewModelScope.launch {
             val result = try {
-                repository.loadAnnouncementDetail(real, profile, externalKey)
+                repository.loadAnnouncementDetail(account, profile, selection.externalKey)
             } catch (_: IOException) {
                 SyncResult.Unavailable(SyncErrorCode.NETWORK_IO)
             }
@@ -385,11 +440,13 @@ class ObesViewModel @Inject constructor(
         announcementSelection.value = null
     }
 
-    private fun loadExamAverage(selection: ExamSelection, force: Boolean, retry: Boolean = false) {
+    private fun loadExamAverage(
+        selection: ExamSelection, force: Boolean, retry: Boolean = false, afterLogin: Boolean = false,
+    ) {
         val account = selection.account as? StudyAccount.Real ?: return
         val current = state.value
         if (!selection.matches(current) || stored.value?.active != account ||
-            current.cached.sync.session == SessionStatus.EXPIRED
+            (!afterLogin && current.cached.sync.session.requiresLogin)
         ) return
         val profile = current.profiles.find { it.id == account.profileId } ?: return
         examRequest.value = ExamRequest(selection, loading = true)
@@ -408,12 +465,13 @@ class ObesViewModel @Inject constructor(
                     else "Sınıf ortalaması şu anda alınamadı."
                 ExamAverageResult.InProgress -> "Notlar güncelleniyor. Biraz sonra tekrar deneyin."
                 ExamAverageResult.SessionExpired -> "OBS oturumunuzun süresi doldu."
-                ExamAverageResult.NotFound -> if (force && examDialog.value?.exam?.classAverage != null) {
-                    "OBS’de yeni sınıf ortalaması bulunamadı."
-                } else null
+                ExamAverageResult.NotFound -> "OBS’de bu sınavın istatistiklerine ulaşılamadı."
+                ExamAverageResult.Unpublished -> if (examDialog.value?.exam?.classAverage != null) {
+                    "OBS’de güncel ortalama yok. Son kaydedilen değer gösteriliyor."
+                } else "Bu sınav için sınıf ortalaması henüz açıklanmamış"
                 ExamAverageResult.Cached, ExamAverageResult.Updated -> null
             }
-            examRequest.value = ExamRequest(selection, notice = notice, connectionError = connectionError)
+            examRequest.value = ExamRequest(selection, forced = force, notice = notice, connectionError = connectionError)
         }
     }
 
@@ -621,6 +679,7 @@ class ObesViewModel @Inject constructor(
 
     private suspend fun finishSync(profile: UniversityProfile, account: StudyAccount.Real, previous: StudyAccount.Real?) {
         previous?.let { old ->
+            repository.endSession(old)
             state.value.profiles.find { it.id == old.profileId }?.let { cookies.open(it, old.localId).clearSession() }
         }
         notifySync(repository.refresh(account, profile, SyncTrigger.BACKGROUND))
@@ -630,8 +689,48 @@ class ObesViewModel @Inject constructor(
         withContext(NonCancellable) { runCatching { cookies.open(profile, account.localId).clearSession() } }
     }
 
+    private val attemptedCalendars = mutableSetOf<Pair<StudyAccount.Real, String>>()
+
+    internal fun selectDepartment(account: StudyAccount.Real, id: String) = perform("Bölüm kaydedilemedi.") {
+        val profile = state.value.profile ?: return@perform
+        if (stored.value?.active != account) return@perform
+        attemptedCalendars.removeAll { it.first == account }
+        repository.selectDepartment(account, profile, id)
+    }
+
+    internal fun ensureCalendar() {
+        val current = state.value
+        val account = current.preferences.active as? StudyAccount.Real ?: return
+        val calendar = current.cached.examCalendar ?: return
+        if (current.busy || calendar.syncedAt != 0L || calendar.checkedAt != 0L || calendar.departmentId == null ||
+            calendar.term.isBlank() || !attemptedCalendars.add(account to calendar.term)) return
+        refreshCalendar(manual = false)
+    }
+
+    private fun refreshCalendar(manual: Boolean) = perform("Sınav takvimi yenilenemedi.") {
+        val profile = state.value.profile ?: return@perform
+        val account = state.value.preferences.real ?: return@perform
+        if (stored.value?.active != account) return@perform
+        if (state.value.cached.examCalendar?.departmentId == null) {
+            messages.emit(ObesEvent.Message("Önce bölümünüzü onaylayın."))
+            return@perform
+        }
+        when (val result = repository.refreshCalendar(account, profile, manual)) {
+            is SyncResult.Unavailable -> if (result.code != SyncErrorCode.PARSE_FAILED) {
+                messages.emit(ObesEvent.Message("Sınav takvimi alınamadı. Tekrar deneyin."))
+            }
+            else -> if (manual) notifySync(result)
+        }
+    }
+
     fun refresh() {
-        if (state.value.controls.tab == ObesTab.ANNOUNCEMENTS) refreshAnnouncements(manual = true)
+        val current = state.value
+        if (current.controls.tab == ObesTab.SCHEDULE && current.controls.showExams &&
+            current.preferences.active is StudyAccount.Real) refreshCalendar(manual = true)
+        else if (current.controls.tab == ObesTab.ANNOUNCEMENTS) {
+            if (current.controls.announcementSource == AnnouncementSourceType.OBS) refreshAnnouncements(manual = true)
+            else refreshPublic(manual = true)
+        }
         else refreshAcademics()
     }
 
@@ -645,10 +744,12 @@ class ObesViewModel @Inject constructor(
             return@perform
         }
         if (account is StudyAccount.Real) {
+            val wasExpired = state.value.cached.sync.session.requiresLogin
             val result = repository.refreshAnnouncements(account, profile, manual)
             if (stored.value?.active != account) return@perform
             when (result) {
-                SyncResult.SessionExpired -> if (manual) openQuickReAuth(account, profile)
+                SyncResult.SessionExpired -> if (manual && state.value.controls.announcementSource == AnnouncementSourceType.OBS)
+                    openQuickReAuth(account, profile, RecoveryTarget.Announcements, wasExpired)
                 is SyncResult.Unavailable -> announcementNotice.value = account to "Duyurular şu anda yenilenemedi."
                 is SyncResult.Updated -> lastAnnouncementSync.value = account to result.announcementKeys
                 else -> if (manual) notifySync(result)
@@ -660,9 +761,10 @@ class ObesViewModel @Inject constructor(
         val profile = state.value.profile ?: return@perform
         when (val account = state.value.preferences.active) {
             is StudyAccount.Real -> {
+                val wasExpired = state.value.cached.sync.session.requiresLogin
                 val result = repository.refresh(account, profile)
                 if (result == SyncResult.SessionExpired || result == SyncResult.Unavailable(SyncErrorCode.COOKIE_MISSING)) {
-                    openQuickReAuth(account, profile)
+                    openQuickReAuth(account, profile, recheck = wasExpired)
                 } else {
                     notifySync(result)
                 }
@@ -678,11 +780,65 @@ class ObesViewModel @Inject constructor(
     fun recoverExpiredSession() = perform("Oturum yenileme açılamadı.") {
         val account = state.value.preferences.active as? StudyAccount.Real ?: return@perform
         val profile = state.value.profile ?: return@perform
-        if (state.value.cached.sync.session == SessionStatus.EXPIRED) openQuickReAuth(account, profile)
+        val current = state.value
+        if (!current.cached.sync.session.requiresLogin) return@perform
+        val target = examRequest.value?.takeIf { it.selection.matches(current) }?.let { RecoveryTarget.Exam(it) }
+            ?: announcementSelection.value?.takeIf { it.matches(current) }?.let { RecoveryTarget.Detail(it) }
+            ?: when {
+                current.controls.tab == ObesTab.ANNOUNCEMENTS -> RecoveryTarget.Announcements
+                else -> RecoveryTarget.Academics
+            }
+        openQuickReAuth(account, profile, target, recheck = true)
     }
 
-    private suspend fun openQuickReAuth(account: StudyAccount.Real, profile: UniversityProfile) {
+    private suspend fun openQuickReAuth(
+        account: StudyAccount.Real, profile: UniversityProfile, target: RecoveryTarget = RecoveryTarget.Academics,
+        recheck: Boolean,
+    ) {
         if (stored.value?.active != account || quick.value != null) return
+        if (recheck) {
+            val valid = try {
+                repository.canResumeSession(account, profile)
+            } catch (failure: IOException) {
+                messages.emit(ObesEvent.Message(recoveryError(profile, failure, "OBS oturumu kontrol edilemedi")))
+                return
+            }
+            if (stored.value?.active != account) return
+            if (valid) {
+                resumeReading(account, profile, target, restored = true)
+                return
+            }
+        }
+        if (profile.eDevletServiceUrl != null && state.value.loginProfile?.id == profile.id) {
+            quickAccount = account
+            quickTarget = target
+            quick.value = QuickReAuthUi(QuickReAuthPhase.CHOOSE_METHOD)
+            return
+        }
+        continueWithObs(account, profile, target)
+    }
+
+    internal fun chooseRecoveryMethod(useEDevlet: Boolean) {
+        if (quick.value?.phase != QuickReAuthPhase.CHOOSE_METHOD || busy.value) return
+        val account = quickAccount ?: return
+        val target = quickTarget
+        val profile = state.value.loginProfile
+        clearQuickReAuth()
+        if (stored.value?.active != account || profile == null || profile.id != account.profileId) return
+        if (useEDevlet) {
+            if (profile.eDevletServiceUrl == null) return
+            clearNativeLogin()
+            messages.tryEmit(ObesEvent.ShowEDevlet)
+        } else {
+            perform("OBS girişi açılamadı.") {
+                if (stored.value?.active == account) continueWithObs(account, profile, target)
+            }
+        }
+    }
+
+    private suspend fun continueWithObs(
+        account: StudyAccount.Real, profile: UniversityProfile, target: RecoveryTarget,
+    ) {
         val available = try {
             renewal.isAvailable(account, profile)
         } catch (failure: IOException) {
@@ -693,6 +849,7 @@ class ObesViewModel @Inject constructor(
             showRecoveryLogin(profile)
             return
         }
+        quickTarget = target
         quickAccount = account
         startQuickChallenge(profile)
     }
@@ -751,6 +908,7 @@ class ObesViewModel @Inject constructor(
                     recoveryError(profile, failure, "Oturum doğrulanamadı. Yeni bir güvenlik görseli alın"))
                 return@launch
             }
+            val target = quickTarget
             clearQuickReAuth()
             if (!renewed) {
                 showRecoveryLogin(profile)
@@ -759,18 +917,54 @@ class ObesViewModel @Inject constructor(
             if (stored.value?.active != account) return@launch
             busy.value = true
             try {
-                try {
-                    preferences.update { current ->
-                        if (current.account(account.slot) == account) current.withExpiryNotice(account.slot, null) else current
-                    }
-                } catch (_: IOException) {
-                    // The academic sync can still resume if updating the notification marker failed.
-                }
-                notifySync(repository.resumeAfterSignIn(account, profile))
+                resumeReading(account, profile, target)
             } catch (failure: IOException) {
                 messages.emit(ObesEvent.Message(recoveryError(profile, failure, "Veriler yenilenemedi")))
             } finally {
                 busy.value = false
+            }
+        }
+    }
+
+    // Only a verified renewal of the same account can resume a pending read.
+    private suspend fun resumeReading(
+        account: StudyAccount.Real, profile: UniversityProfile, target: RecoveryTarget, restored: Boolean = false,
+    ) {
+        try {
+            preferences.update { current ->
+                if (current.account(account.slot) == account) current.withExpiryNotice(account.slot, null) else current
+            }
+        } catch (_: IOException) {
+            // A failed notification marker update must not prevent reading academic data.
+        }
+        if (stored.value?.active != account) return
+        if (target == RecoveryTarget.Academics) {
+            // A shared check already updated Room. Never reactivate a session revoked since that check.
+            val result = if (restored) repository.refresh(account, profile, SyncTrigger.BACKGROUND)
+                else repository.resumeAfterSignIn(account, profile)
+            notifySync(result)
+            return
+        }
+        if (!restored) repository.markSignedIn(account)
+        if (stored.value?.active != account) return
+        when (target) {
+            RecoveryTarget.Academics -> Unit
+            RecoveryTarget.Announcements -> {
+                val result = repository.refreshAnnouncements(account, profile, manual = false)
+                if (result is SyncResult.Updated) {
+                    announcementNotice.value = null
+                    lastAnnouncementSync.value = account to result.announcementKeys
+                } else notifySync(result)
+            }
+            is RecoveryTarget.Detail -> {
+                if (announcementSelection.value !== target.selection || !target.selection.matches(state.value)) return
+                val pending = target.selection.copy(loading = true, notice = null)
+                announcementSelection.value = pending
+                loadAnnouncementDetail(account, profile, pending)
+            }
+            is RecoveryTarget.Exam -> {
+                if (examRequest.value !== target.request) return
+                loadExamAverage(target.request.selection, force = target.request.forced, retry = true, afterLogin = true)
             }
         }
     }
@@ -784,6 +978,7 @@ class ObesViewModel @Inject constructor(
     private fun clearQuickReAuth() {
         quickJob = null
         quickAccount = null
+        quickTarget = RecoveryTarget.Academics
         quickAttempt = null
         quick.value = null
     }
@@ -823,6 +1018,7 @@ class ObesViewModel @Inject constructor(
         val real = stored.value?.active as? StudyAccount.Real ?: return@perform
         val profile = state.value.profiles.find { it.id == real.profileId } ?: return@perform
         closeExam()
+        repository.endSession(real)
         credentialStore.clearFor(real)
         cookies.open(profile, real.localId).clearSession()
         preferences.update { it.withAccount(real.slot, null).copy(demoProfile = null) }

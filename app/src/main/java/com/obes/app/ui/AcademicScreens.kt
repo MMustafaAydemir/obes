@@ -83,7 +83,7 @@ internal fun TermPicker(state: ObesUiState, viewModel: ObesViewModel) {
 }
 
 @Composable
-private fun minuteClock(): LocalDateTime {
+internal fun minuteClock(): LocalDateTime {
     var now by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -324,7 +324,16 @@ fun SettingsScreen(state: ObesUiState, viewModel: ObesViewModel) {
             }
         }
         item {
-            GradeNotificationSettings(state.preferences.gradeCheckInterval, viewModel::setGradeInterval)
+            if (!demo && state.preferences.real != null) {
+                SyncSettings(
+                    interval = state.preferences.gradeCheckInterval,
+                    fullSync = state.preferences.fullBackgroundSync,
+                    busy = state.busy,
+                    onChange = viewModel::setGradeInterval,
+                    onScopeChange = viewModel::setFullBackgroundSync,
+                    onRefresh = viewModel::refresh,
+                )
+            }
         }
         item { AppUpdateSettings(updates) }
         item {

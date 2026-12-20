@@ -8,6 +8,66 @@ import org.junit.jupiter.api.Test
 
 class ExamStatisticsParserTest {
     @Test
+    fun `statistics map Vize Maz without changing stored ids or borrowing the normal grade`() {
+        val html = fixture("samsun_statistics_midterms")
+        val grades = fixture("exam_averages_inline").replace("Vize: 65", "Vize: 65</span><span>Vize Maz.: 79")
+        val ids = parser.parse(grades).items.last().parsedExams.map { it.exam.id }
+        assertEquals(listOf("midterm", "vize maz", "final"), ids)
+        assertEquals(61.23, parser.detail(html, ids[0], false))
+        for (id in listOf(ids[1], "Vize Mazeret", "Ara Sınav Mazeret", "mazeret")) {
+            assertEquals(72.45, parser.detail(html, id, false), id)
+        }
+        assertNull(parser.detail(html, "final maz", false))
+        assertNull(parser.detail(html.substringBefore("<tr><td><font>Ara Sınav Mazeret"), ids[1], true))
+        val withFinal = html.replace("</table>", "<tr><td>Final Mazeret</td><td></td></tr>" +
+            "<tr><td>Not Ortalaması</td><td>82</td></tr></table>")
+        assertEquals(72.45, parser.detail(withFinal, "vize maz", false))
+        assertEquals(82.0, parser.detail(withFinal, "final maz", false))
+        assertNull(parser.detail(withFinal, "mazeret", false))
+    }
+
+    @Test
+    fun `numbered midterms retain their order even when only one score is available`() {
+        val html = fixture("samsun_statistics_midterms").replace("Ara Sınav(", "1. Ara Sınav(")
+            .replace("Ara Sınav Mazeret(", "2. Arasınav(")
+        assertEquals(61.23, parser.detail(html, "1. arasınav", false))
+        assertEquals(72.45, parser.detail(html, "vize 2", false))
+        assertNull(parser.detail(html, "midterm", false))
+        assertNull(parser.detail(html.replace("72,45", "—"), "midterm", true))
+        assertNull(parser.detail(html, "3. ara sınav", true))
+        assertNull(parser.detail(html, "mazeret", false))
+    }
+
+    @Test
+    fun `missing row cannot disambiguate a midterm and attribute values remain available`() {
+        val html = fixture("samsun_statistics_midterms")
+            .replace("Ara Sınav(", "1. Ara Sınav(")
+            .replace("Ara Sınav Mazeret(", "2. Ara Sınav(")
+            .replace("<td>61,23</td>", "<td data-class-average='61,23'></td>")
+            .substringBeforeLast("<tr>")
+        assertNull(parser.detail(html, PublishedExam.MIDTERM, true))
+        assertEquals(61.23, parser.detail(html, "vize 1", true))
+        val missing = parser.inspectDetail(html, "vize 2", true)
+        assertNull(missing.average)
+        assertFalse(missing.unpublished)
+    }
+
+    @Test
+    fun `homework quiz and project sections each use their own average`() {
+        val html = fixture("samsun_statistics_midterms")
+        for ((heading, id) in listOf(
+            "Ödev" to "ödev", "Ödev-1" to "ödev", "Kısa Sınav" to "quiz",
+            "Proje" to "proje", "Uygulama" to "uygulama",
+        )) {
+            val withActivity = html.replace("Ara Sınav Mazeret(", "$heading(")
+            assertEquals(72.45, parser.detail(withActivity, id, false))
+            if (id == "uygulama") assertNull(parser.detail(withActivity, "ödev", false))
+            assertEquals(61.23, parser.detail(withActivity, PublishedExam.MIDTERM, false))
+            assertNull(parser.detail(withActivity, PublishedExam.FINAL, true))
+        }
+    }
+
+    @Test
     fun `Samsun section rows bind each published average to its own exam heading`() {
         val parser = GradeParser(samsunProfile().pages.getValue("grades"))
         val html = fixture("samsun_statistics_key_value")

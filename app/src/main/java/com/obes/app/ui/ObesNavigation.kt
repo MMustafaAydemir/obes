@@ -20,15 +20,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.obes.app.NotificationDestination
 import com.obes.app.domain.academic.AccountSlot
 import com.obes.app.domain.academic.SessionStatus
+import com.obes.app.domain.academic.SyncStatus
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import com.obes.app.domain.academic.StudyAccount
 import com.obes.app.ui.theme.ObesTheme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 @Composable
-fun ObesNavigation(gradeDestinations: Flow<AccountSlot>, viewModel: ObesViewModel = hiltViewModel()) {
+internal fun ObesNavigation(notificationDestinations: Flow<NotificationDestination>, viewModel: ObesViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val navigator = rememberNavController()
     val notices = remember { SnackbarHostState() }
@@ -51,7 +56,8 @@ fun ObesNavigation(gradeDestinations: Flow<AccountSlot>, viewModel: ObesViewMode
         LaunchedEffect(viewModel, navigator) {
             viewModel.events.collect { event ->
                 when (event) {
-                    ObesEvent.ShowBrowser -> navigator.navigate("browser") { launchSingleTop = true }
+                    ObesEvent.ShowBrowser -> navigator.navigate("browser/obs") { launchSingleTop = true }
+                    ObesEvent.ShowEDevlet -> navigator.navigate("browser/edevlet") { launchSingleTop = true }
                     ObesEvent.ShowHome, ObesEvent.ShowLogin -> {
                         showTopLevel(if (event == ObesEvent.ShowHome) "home" else "login")
                     }
@@ -59,8 +65,8 @@ fun ObesNavigation(gradeDestinations: Flow<AccountSlot>, viewModel: ObesViewMode
                 }
             }
         }
-        LaunchedEffect(gradeDestinations, navigator) {
-            gradeDestinations.collect(viewModel::openNotificationGrades)
+        LaunchedEffect(notificationDestinations, navigator) {
+            notificationDestinations.collect { viewModel.openNotificationGrades(it.slot, it.exams) }
         }
         NavHost(navigator, startDestination = start, route = "obes_root") {
             composable("login") { key(state.preferences.activeSlot) { LoginScreen(state, viewModel, notices) } }
@@ -73,15 +79,48 @@ fun ObesNavigation(gradeDestinations: Flow<AccountSlot>, viewModel: ObesViewMode
                     }
                 }
             }
-            composable("browser") {
+            composable("browser/{provider}") { entry ->
+                val eDevlet = entry.arguments?.getString("provider") == "edevlet"
                 val slot = remember { state.preferences.activeSlot }
                 val browserProfile = remember { state.loginProfile }
                 browserProfile?.let { profile ->
-                    ObsBrowserScreen(profile, state.busy, notices, { navigator.popBackStack() }) { url, userAgent, completed ->
+                    ObsBrowserScreen(profile, state.busy, notices, { navigator.popBackStack() }, eDevlet) { url, userAgent, completed ->
                         viewModel.signIn(profile, url, userAgent, slot, completed)
                     }
                 }
             }
+        }
+    }
+}
+
+internal fun SessionStatus.loginMessage() = when (this) {
+    SessionStatus.COOKIE_MISSING -> "Cihazda geçerli oturum bulunamadı"
+    SessionStatus.EXPIRED -> "OBS oturumu sona erdi"
+    else -> error("Active sessions need no login prompt")
+}
+
+@Composable
+internal fun SessionBanner(sync: SyncStatus, busy: Boolean, recover: () -> Unit) {
+    if (!sync.session.requiresLogin) return
+    Surface(
+        onClick = recover, enabled = !busy, color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(sync.session.loginMessage(), style = MaterialTheme.typography.titleSmall)
+                sync.lastSuccessAt?.let {
+                    val date = Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault())
+                    val formatted = date.format(DateTimeFormatter.ofPattern("d MMM, HH:mm", Turkish))
+                    Text("Son tam eşitleme · $formatted", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Text("Yeniden giriş", style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -149,19 +188,9 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
         snackbarHost = { SnackbarHost(notices) },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-            if (!demo && state.cached.sync.session == SessionStatus.EXPIRED) {
-                Surface(
-                    onClick = viewModel::recoverExpiredSession, enabled = !state.busy,
-                    color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.fillMaxWidth().named("Oturum süresi doldu. Yeniden giriş"),
-                ) {
-                    Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text("Oturum süresi doldu", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                        Text("Yeniden giriş", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-            }
+            val publicFeed = state.controls.tab == ObesTab.ANNOUNCEMENTS &&
+                state.controls.announcementSource != com.obes.app.domain.academic.AnnouncementSourceType.OBS
+            if (!demo && !publicFeed) SessionBanner(state.cached.sync, state.busy, viewModel::recoverExpiredSession)
             if (academicTab) PullToRefreshBox(
                 isRefreshing = state.busy, onRefresh = viewModel::refresh,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -169,7 +198,7 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
                 when (state.controls.tab) {
                     ObesTab.SUMMARY -> DashboardScreen(state, viewModel)
                     ObesTab.GRADES -> GradesScreen(state, viewModel)
-                    ObesTab.SCHEDULE -> ScheduleScreen(state.cached.data.schedule, state.cached.data.courses)
+                    ObesTab.SCHEDULE -> ProgramScreen(state, viewModel)
                     ObesTab.ATTENDANCE -> AttendanceScreen(state, viewModel)
                     ObesTab.ANNOUNCEMENTS -> AnnouncementsScreen(state, viewModel)
                     ObesTab.SETTINGS -> Unit
@@ -180,7 +209,7 @@ private fun AcademicHome(state: ObesUiState, viewModel: ObesViewModel, notices: 
         }
     }
     if (!demo) recovery?.let {
-        QuickReAuthBottomSheet(it, viewModel::reloadQuickChallenge, viewModel::verifyQuickReAuth, viewModel::dismissQuickReAuth)
+        QuickReAuthBottomSheet(it, viewModel::chooseRecoveryMethod, viewModel::reloadQuickChallenge, viewModel::verifyQuickReAuth, viewModel::dismissQuickReAuth)
     }
 }
 

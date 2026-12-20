@@ -21,7 +21,10 @@ data class UniversityProfile(
     val requiredSessionCookies: Set<String> = emptySet(),
     val diagnosticPaths: Set<String> = emptySet(),
     val nativeLogin: NativeLoginForm? = null,
+    val webAnnouncements: WebAnnouncementConfig? = null,
+    val calendar: CalendarDirectory? = null,
     val announcements: ObsAnnouncements? = null,
+    val eDevletServiceUrl: String? = null,
 ) {
     init {
         val base = URI.create(baseUrl)
@@ -32,6 +35,11 @@ data class UniversityProfile(
         ) { "The OBS base URL must be an HTTPS origin." }
         require(id.isNotBlank() && name.isNotBlank())
         require(login.path != null) { "The login page requires a direct path." }
+        eDevletServiceUrl?.let {
+            require(it.matches(Regex("https://www[.]turkiye[.]gov[.]tr/[a-z0-9-]+"))) {
+                "Only a public e-Devlet service page may start identity verification."
+            }
+        }
         loginSuccessPath?.let(::rootRelativePath)
         sessionRefererPath?.let(::rootRelativePath)
         diagnosticPaths.forEach(::rootRelativePath)
@@ -173,3 +181,15 @@ private fun rootRelativePath(path: String): URI {
     ) { "An OBS page must use a root-relative path." }
     return uri
 }
+
+@Serializable
+data class WebAnnouncementConfig(
+    val universityArchive: String,
+    val container: String,
+    val item: String,
+    val link: String,
+    val title: String,
+    val date: String,
+    val summary: String,
+    val pages: String,
+)

@@ -17,7 +17,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import com.obes.app.domain.academic.AnnouncementSourceType
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -32,6 +36,23 @@ private val announcementDate = DateTimeFormatter.ofPattern("d MMMM uuuu HH:mm", 
 
 @Composable
 internal fun AnnouncementsScreen(state: ObesUiState, viewModel: ObesViewModel) {
+    val selected = state.controls.announcementSource
+    Column(Modifier.fillMaxWidth()) {
+        TabRow(selectedTabIndex = selected.ordinal) {
+            AnnouncementSourceType.entries.forEach { source ->
+                Tab(selected = source == selected, onClick = { viewModel.selectAnnouncementSource(source) },
+                    text = { Text(source.label) })
+            }
+        }
+        key(state.preferences.active, selected) {
+            if (selected == AnnouncementSourceType.OBS) ObsAnnouncements(state, viewModel)
+            else PublicAnnouncements(state, viewModel, selected)
+        }
+    }
+}
+
+@Composable
+private fun ObsAnnouncements(state: ObesUiState, viewModel: ObesViewModel) {
     val feed = state.cached.announcements
     val online = rememberOnline()
     val dialog by viewModel.announcementDialog.collectAsStateWithLifecycle()
@@ -78,11 +99,14 @@ internal fun AnnouncementsScreen(state: ObesUiState, viewModel: ObesViewModel) {
             }
         }
     }
-    dialog?.let { AnnouncementDialog(it, viewModel::closeAnnouncement) }
+    dialog?.let {
+        val needsLogin = state.cached.sync.session.requiresLogin && it.item.content == null && it.item.hasDetail
+        AnnouncementDialog(it, viewModel::closeAnnouncement, if (needsLogin && online) viewModel::recoverExpiredSession else null)
+    }
 }
 
 @Composable
-private fun AnnouncementDialog(detail: AnnouncementDialogUi, close: () -> Unit) {
+private fun AnnouncementDialog(detail: AnnouncementDialogUi, close: () -> Unit, recover: (() -> Unit)?) {
     val uriHandler = LocalUriHandler.current
     AlertDialog(
         onDismissRequest = close,
@@ -117,6 +141,7 @@ private fun AnnouncementDialog(detail: AnnouncementDialogUi, close: () -> Unit) 
                 }) { Text(link.label) }
             }
         },
+        dismissButton = { recover?.let { TextButton(onClick = it) { Text("Oturumu Yenile") } } },
         confirmButton = { TextButton(onClick = close) { Text("Kapat") } },
     )
 }

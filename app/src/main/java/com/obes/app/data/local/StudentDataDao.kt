@@ -37,6 +37,11 @@ interface StudentDataDao {
     @Query("DELETE FROM announcements WHERE accountId = :accountId AND externalKey IN (:keys)")
     suspend fun deleteAnnouncementKeys(accountId: String, keys: List<String>)
 
+    @Query("DELETE FROM public_announcement_pages WHERE accountId = :accountId AND (:source IS NULL OR source = :source)")
+    suspend fun clearPublicPages(accountId: String, source: String? = null)
+
+    @Upsert suspend fun upsertPublicPage(page: PublicPageEntity)
+
     @Upsert suspend fun upsertAnnouncements(announcements: List<AnnouncementEntity>)
 
     @Query("""

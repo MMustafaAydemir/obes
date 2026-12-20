@@ -40,8 +40,15 @@ fun ObsBrowserScreen(
     busy: Boolean,
     notices: SnackbarHostState,
     close: () -> Unit,
+    eDevlet: Boolean,
     authenticated: (String, String, (Boolean) -> Unit) -> Unit,
 ) {
+    val startUrl = if (eDevlet) profile.eDevletServiceUrl else profile.loginUrl
+    if (startUrl == null) {
+        LaunchedEffect(Unit) { close() }
+        return
+    }
+    var host by remember { mutableStateOf(startUrl.toHttpUrlOrNull()?.host.orEmpty()) }
     var browser by remember { mutableStateOf<WebView?>(null) }
     var progress by remember { mutableIntStateOf(0) }
     var retry by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -56,7 +63,7 @@ fun ObsBrowserScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("OBS girişi", maxLines = 1) },
+                title = { Text(if (eDevlet) "e-Devlet" else "OBS girişi", maxLines = 1) },
                 navigationIcon = { TextButton(onClick = { back() }, enabled = !busy) { Text("Geri") } },
                 actions = {
                     retry?.let { action -> TextButton(onClick = action, enabled = !busy) { Text("Yeniden dene") } }
@@ -67,6 +74,7 @@ fun ObsBrowserScreen(
         snackbarHost = { SnackbarHost(notices) },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+            Text(host, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             else if (progress < 100) LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
             AndroidView(
@@ -93,6 +101,7 @@ fun ObsBrowserScreen(
                                 !request.url.scheme.equals("https", ignoreCase = true)
 
                             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                                host = url.toHttpUrlOrNull()?.host.orEmpty()
                                 failed = false
                                 retry = null
                             }
@@ -136,7 +145,7 @@ fun ObsBrowserScreen(
                         CookieManager.getInstance().removeAllCookies {
                             if (attached) {
                                 WebStorage.getInstance().deleteAllData()
-                                loadUrl(profile.loginUrl)
+                                loadUrl(startUrl)
                             }
                         }
                     }

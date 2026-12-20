@@ -38,6 +38,12 @@ class ObsClientFactory @Inject constructor(
         return authenticated(profile, jar)
     }
 
+    // Called inside the repository's per-account lock, before attempting a protected read.
+    internal suspend fun createWithSession(profile: UniversityProfile, accountId: String): WebFormsPostBackClient {
+        if (!cookies.hasSession(profile, accountId)) throw ObsAccessException(SyncErrorCode.COOKIE_MISSING)
+        return create(profile, accountId)
+    }
+
     internal fun createExamStatistics(profile: UniversityProfile, accountId: String): WebFormsPostBackClient {
         val jar = cookies.open(profile, accountId)
         val transport = examStatisticsTransport(authenticatedTransport(profile, jar, http))

@@ -18,10 +18,33 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.Modifier
+import androidx.room.Room
 import androidx.lifecycle.ViewModelProvider
+import com.obes.app.data.academic.AcademicSyncRepository
+import com.obes.app.data.academic.DemoAcademicSource
+import com.obes.app.data.academic.ObsAcademicSource
+import com.obes.app.data.academic.RoomAcademicCache
+import com.obes.app.data.local.ObesDatabase
+import com.obes.app.data.remote.ObsAccessException
+import com.obes.app.data.remote.SessionExpiredException
+import com.obes.app.domain.academic.AcademicSnapshot
+import com.obes.app.domain.academic.CachedAcademics
+import com.obes.app.domain.academic.Course
+import com.obes.app.domain.academic.CourseId
+import com.obes.app.domain.academic.SyncErrorCode
+import com.obes.app.domain.academic.SyncTrigger
+import com.obes.app.ui.SessionBanner
+import com.obes.app.ui.theme.ObesTheme
 import com.obes.app.MainActivity
 import com.obes.app.domain.academic.AcademicPeriod
 import com.obes.app.data.remote.ProlizDirectLoginClient
+import com.obes.app.domain.academic.AnnouncementSourceType
 import com.obes.app.domain.academic.AccountSlot
 import com.obes.app.domain.academic.PublishedExam
 import com.obes.app.domain.academic.SessionStatus
@@ -72,7 +95,20 @@ class DemoSmokeInstrumentation : Instrumentation() {
         val result = Bundle()
         result.putInt("obesPid", android.os.Process.myPid())
         val status = try {
-            automation = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            if (flow in setOf("grade-work", "session-probe", "grade-status", "grade-probe", "grade-delayed", "grade-notification")) {
+                waitForIdleSync()
+                val report = runCatching {
+                    if (flow == "grade-notification") runBlocking { simulateGradeNotification(targetContext) }
+                    else checkGradeWork(targetContext, flow)
+                }
+                result.putString("stream", report.getOrNull() ?: report.exceptionOrNull()?.javaClass?.simpleName)
+                finish(if (report.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
+                return
+            }
+            // Mobile MCP owns UiAutomation during the interactive recovery check.
+            if (flow !in setOf("session-recovery", "session-method", "startup", "calendar-work", "public-calendar", "public-announcements", "news-cache", "news-reopen")) {
+                automation = getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            }
             if (flow in setOf("exam-averages", "live-exam-averages", "announcements", "live-announcements", "workspace", "secondary-login", "publication-images")) {
                 automation.serviceInfo = automation.serviceInfo.apply {
                     flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
@@ -97,6 +133,81 @@ class DemoSmokeInstrumentation : Instrumentation() {
                 "publication-images" -> exercisePublicationImages()
                 "secondary-login" -> exerciseWorkspace(checkLogin = true)
                 "secondary-captcha" -> exerciseSecondaryCaptcha()
+                "news-cache", "news-reopen" -> exercisePublicFeeds(flow == "news-reopen")
+                "public-announcements" -> runBlocking {
+                    val json = targetContext.assets.open("profiles/samsun-universitesi.json").bufferedReader().use { it.readText() }
+                    val profile = kotlinx.serialization.json.Json.decodeFromString<com.obes.app.domain.profile.UniversityProfile>(json)
+                    val source = com.obes.app.data.academic.UniversityAnnouncementSource()
+                    val directory = checkNotNull(profile.calendar)
+                    val sites = directory.departments.distinctBy { it.site }
+                    (listOf(null) + sites).map { department ->
+                        val type = if (department == null) com.obes.app.domain.academic.AnnouncementSourceType.UNIVERSITY
+                            else com.obes.app.domain.academic.AnnouncementSourceType.DEPARTMENT
+                        val site = department?.site ?: profile.webAnnouncements!!.universityArchive
+                        val name = java.net.URI(site).host.substringBefore('.')
+                        try {
+                            val first = source.fetch(profile, type, department?.id, 1, null)
+                            val second = first.nextUrl?.let { source.fetch(profile, type, department?.id, 2, it) }
+                            val all = first.items + second?.items.orEmpty()
+                            val links = all.map { java.net.URI(checkNotNull(it.url)) }
+                            check(links.all { it.scheme == "https" && it.path != "/" &&
+                                (it.host == directory.domain || it.host.endsWith("." + directory.domain)) })
+                            check(all.none { it.title.isBlank() })
+                            val count = second?.items?.size ?: 0
+                            val summaries = all.count { it.summary != null }
+                            "$name " + first.items.size + " $count $summaries " + links.distinct().size
+                        } catch (_: java.io.IOException) {
+                            "$name error"
+                        }
+                    }.joinToString("\n")
+                }
+                "public-calendar" -> runBlocking {
+                    val json = targetContext.assets.open("profiles/samsun-universitesi.json").bufferedReader().use { it.readText() }
+                    val config = kotlinx.serialization.json.Json.decodeFromString<com.obes.app.domain.profile.UniversityProfile>(json).calendar!!
+                    val source = com.obes.app.data.academic.PublicCalendar(targetContext)
+                    val term = checkNotNull(expectedTerm)
+                    val cases = mapOf(
+                        "cografya" to "COG101", "denizcilikisletmeleri" to "DİY105", "ekonomivefinans" to "EF107",
+                        "endustrimuhendisligi" to "ENM303", "iletisimtasarim" to "İTY102", "meteoroloji" to "MET321",
+                        "psikoloji" to "PSİ103", "saglikyonetimi" to "SYÖ115", "siyasetbilimi" to "SBK111",
+                        "sosyoloji" to "SOS109", "tarih" to "TRH101", "tde" to "YDİ101", "uti" to "UTİB107",
+                        "yapayzekamuhendisligi" to "YZVM103", "ucakbakimveonarim" to "UB107",
+                        "hum" to "HUM381", "biyomedikalmuhendisligi" to "BMM461",
+                        "teknikbilimlermyo-33" to "AYG255", "teknikbilimlermyo-39" to "OYG257",
+                        "teknikbilimlermyo-34" to "MRK107", "teknikbilimlermyo-36" to "KHZ109",
+                        "kavakmyo-26" to "ATI101,ELK211,ELK203", "kavakmyo-31" to "İTP253",
+                        "kavakmyo-30" to "YDP205", "kavakmyo-28" to "TEST1:Arazi Yönetimi",
+                        "kavakmyo-29" to "TEST2:İnce Yapı I", "kavakmyo-32" to "TEST3:Motor Teknolojisi",
+                        "kavakmyo-25" to "TEST4:Arazi Yönetimi ve Coğrafi Bilgi Sistemleri",
+                        "makinemuhendisligi" to "MKM101",
+                        "mutercim-tercumanlik" to "ATİ101", "elektrikelektronikmuhendisligi" to "OMAT101",
+                        "yazilimmuhendisligi" to "YZM105", "felsefe" to "", "ilahiyat" to "", "tip" to "", "mtf" to "",
+                    )
+                    cases.filterKeys { expectedYear == null || it in expectedYear.orEmpty().split(",") }.map { (id, codes) ->
+                        val calendar = com.obes.app.domain.academic.ExamCalendar(term, term, config.zoneId, emptyList(), 0, id)
+                        val courses = codes.split(",").map { code -> com.obes.app.domain.academic.Course(
+                            com.obes.app.domain.academic.CourseId(term, code.substringBefore(":"), "1"), code.substringAfter(":", "Test")) }
+                        val request = try {
+                            source.fetch(config, calendar, courses)
+                        } catch (_: java.io.IOException) {
+                            return@map "$id error"
+                        }
+                        check(request.exams.all { exam -> courses.any { it.id.code == exam.code } })
+                        check(request.exams.none { it.code == "ELK203" })
+                        val kind = if (id.startsWith("kavak")) "Vize" else "Final"
+                        val times = request.exams.filter { it.exam == kind && it.startMinute != null }
+                            .joinToString { it.code + "=" + it.date + " " + it.time }
+                        val status = when {
+                            request.sources.isEmpty() -> "NO_NOTICE"
+                            request.incomplete -> "PARTIAL"
+                            else -> "OK"
+                        }
+                        "$id $status " + request.sources.keys.joinToString("/") + " " + times
+                    }.joinToString("\n")
+                }
+                "calendar-work" -> exerciseCalendarWork()
+                "session-method" -> exerciseSessionMethod()
+                "session-recovery" -> exerciseSessionRecovery()
                 "startup" -> runBlocking {
                     lateinit var model: ObesViewModel
                     runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
@@ -116,6 +227,107 @@ class DemoSmokeInstrumentation : Instrumentation() {
             Activity.RESULT_CANCELED
         }
         finish(status, result)
+    }
+
+    private fun exerciseCalendarWork(): String {
+        val manager = androidx.work.WorkManager.getInstance(targetContext)
+        val tag = "obes.test.calendar"
+        val first = com.obes.app.data.background.ReminderPlan(
+            AccountSlot.PRIMARY, System.currentTimeMillis() + TimeUnit.DAYS.toMillis(30), 60,
+        )
+        fun active() = manager.getWorkInfosByTag(tag).get(5, TimeUnit.SECONDS).filterNot { it.state.isFinished }
+        fun update(vararg plans: com.obes.app.data.background.ReminderPlan) =
+            com.obes.app.data.background.reconcileExamWork(manager, tag, plans.toSet())
+        try {
+            update(first)
+            val id = await("planlama") { active().singleOrNull() }.id
+            update(first)
+            check(active().single().id == id)
+            update(first.copy(at = first.at + 3600000L))
+            await("tarih değişikliği") { active().singleOrNull()?.takeIf { it.id != id } }
+            update()
+            await("iptal") { true.takeIf { active().isEmpty() } }
+            return "Sınav hatırlatıcısı planlama, tekilleştirme, taşıma ve iptal doğrulandı."
+        } finally {
+            manager.cancelAllWorkByTag(tag).result.get(5, TimeUnit.SECONDS)
+        }
+    }
+
+    // Exercise the choice only. This harness never opens an identity provider or touches user accounts.
+    private fun exerciseSessionMethod(): String {
+        check(targetContext.packageName == "com.obes.app.debug")
+        val selected = java.util.concurrent.ArrayBlockingQueue<String>(1)
+        val main = activity as MainActivity
+        try {
+            runOnMainSync {
+                main.setContent {
+                    ObesTheme(ThemeMode.SYSTEM, false) {
+                        com.obes.app.ui.QuickReAuthBottomSheet(
+                            state = com.obes.app.ui.QuickReAuthUi(com.obes.app.ui.QuickReAuthPhase.CHOOSE_METHOD),
+                            chooseMethod = { selected.offer(if (it) "eDevlet" else "OBS") },
+                            reload = { selected.offer("reload") },
+                            verify = { selected.offer("verify") },
+                            dismiss = { selected.offer("dismiss") },
+                        )
+                    }
+                }
+            }
+            val method = selected.poll(90, TimeUnit.SECONDS)
+            check(method == "eDevlet") { "Unexpected method: $method" }
+            return "method=$method"
+        } finally {
+            runOnMainSync { main.setContent {} }
+            waitForIdleSync()
+        }
+    }
+
+    // Exercise the production repository and banner with no writes to the installed user's database.
+    private fun exerciseSessionRecovery(): String = runBlocking {
+        val profiles = EntryPoints.get(targetContext.applicationContext, SecondaryCaptchaTestEntryPoint::class.java).profiles()
+        val profile = profiles.load().first()
+        val account = StudyAccount.Real(profile.id, "synthetic-recovery")
+        val course = Course(CourseId("20261", "DEMO101", "1"), "Sentetik ders")
+        val snapshot = AcademicSnapshot(courses = listOf(course), termLabels = mapOf("20261" to "Güz"))
+        val db = Room.inMemoryDatabaseBuilder(targetContext, ObesDatabase::class.java).build()
+        try {
+            val cache = RoomAcademicCache(db, profiles)
+            val lastSuccess = System.currentTimeMillis()
+            cache.commit(account, snapshot, lastSuccess, profile.grading)
+            var calls = 0
+            val repository = AcademicSyncRepository(cache, ObsAcademicSource { _, _ ->
+                if (++calls == 1) throw ObsAccessException(SyncErrorCode.COOKIE_MISSING)
+                throw SessionExpiredException()
+            }, DemoAcademicSource { snapshot })
+            val observed = repository.observe(account)
+            val taps = mapOf(SessionStatus.COOKIE_MISSING to CountDownLatch(1), SessionStatus.EXPIRED to CountDownLatch(1))
+            val main = activity as MainActivity
+            runOnMainSync {
+                main.setContent {
+                    val cached = observed.collectAsState(CachedAcademics()).value
+                    ObesTheme(ThemeMode.SYSTEM, false) {
+                        Column(Modifier.safeDrawingPadding()) {
+                            SessionBanner(cached.sync, busy = false) { taps.getValue(cached.sync.session).countDown() }
+                            cached.data.courses.forEach { Text(it.name) }
+                        }
+                    }
+                }
+            }
+            for ((expected, tap) in taps) {
+                repository.refresh(account, profile, SyncTrigger.GRADE_CHECK)
+                val cached = observed.first()
+                check(cached.sync.session == expected && cached.sync.lastSuccessAt == lastSuccess)
+                check(cached.data.courses.single().id == course.id)
+                check(tap.await(90, TimeUnit.SECONDS)) { "Yeniden giriş düğmesine dokunulmadı ($expected)." }
+                repository.markSignedIn(account)
+                check(observed.first().sync.session == SessionStatus.ACTIVE)
+            }
+            check(calls == 2)
+            "Room önbelleği, çerez eksikliği, oturum sonu ve yeniden giriş düğmesi sentetik verilerle doğrulandı."
+        } finally {
+            runOnMainSync { (activity as MainActivity).setContent {} }
+            waitForIdleSync()
+            db.close()
+        }
     }
 
     private fun exerciseDemoAnnouncements(): String = runBlocking {
@@ -158,6 +370,50 @@ class DemoSmokeInstrumentation : Instrumentation() {
         }
     }
 
+    private fun exercisePublicFeeds(reopen: Boolean): String = runBlocking {
+        lateinit var model: ObesViewModel
+        runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
+        val initial = withTimeoutOrNull(15_000) {
+            model.state.first { it.ready && !it.busy && it.preferences.active is StudyAccount.Real &&
+                it.cached.examCalendar?.departmentId != null }
+        } ?: error("Confirmed department required")
+        if (reopen) {
+            check(initial.cached.webAnnouncements.size == 2)
+            check(initial.cached.webAnnouncements.values.all { it.page == 2 && it.items.isNotEmpty() })
+            return@runBlocking "Both feeds restored from Room."
+        }
+        val reports = mutableListOf<String>()
+        check(initial.controls.announcementSource == AnnouncementSourceType.OBS)
+        for (source in listOf(AnnouncementSourceType.DEPARTMENT, AnnouncementSourceType.UNIVERSITY)) {
+            runOnMainSync {
+                model.selectAnnouncementSource(source)
+                model.selectTab(ObesTab.ANNOUNCEMENTS)
+            }
+            val selected = model.state.first { it.controls.announcementSource == source &&
+                it.controls.tab == ObesTab.ANNOUNCEMENTS }
+            for (page in 1..2) {
+                val old = selected.cached.webAnnouncements[source]?.lastSuccessAt
+                runOnMainSync { model.refreshPublic(append = page == 2) }
+                val current = withTimeoutOrNull(35_000) {
+                    model.state.first { state ->
+                        val feed = state.cached.webAnnouncements[source]
+                        !state.busy && feed?.page == page && feed.lastSuccessAt != old
+                    }
+                } ?: error("Public feed unavailable")
+                val feed = current.cached.webAnnouncements.getValue(source)
+                check(feed.items.isNotEmpty() && feed.items.distinctBy { it.url }.size == feed.items.size)
+                check(current.preferences.active == initial.preferences.active)
+                check(current.cached.announcements == initial.cached.announcements)
+                check(current.cached.examCalendar == initial.cached.examCalendar)
+                check(feed.departmentId == initial.cached.examCalendar?.departmentId.takeIf {
+                    source == AnnouncementSourceType.DEPARTMENT })
+                reports += "$source/$page=" + feed.items.size
+            }
+        }
+        runOnMainSync { model.selectTab(initial.controls.tab) }
+        reports.joinToString()
+    }
+
     private fun exerciseLiveAnnouncements(): String = runBlocking {
         lateinit var model: ObesViewModel
         runOnMainSync { model = ViewModelProvider(activity as MainActivity)[ObesViewModel::class.java] }
@@ -174,7 +430,7 @@ class DemoSmokeInstrumentation : Instrumentation() {
                 val active = checkNotNull(withTimeoutOrNull(12_000) {
                     model.state.first { it.preferences.active == account && it.cached.sync.session != SessionStatus.UNKNOWN }
                 })
-                if (active.cached.sync.session == SessionStatus.EXPIRED) {
+                if (active.cached.sync.session.requiresLogin) {
                     slots += "${slot.name}: OBS oturumu yenilenmeli."
                     continue
                 }
@@ -187,7 +443,7 @@ class DemoSmokeInstrumentation : Instrumentation() {
                 click("Yenile")
                 val settled = withTimeoutOrNull(55_000) {
                     model.state.first { !it.busy && (it.cached.announcements.lastSuccessAt != previous ||
-                        it.cached.sync.session == SessionStatus.EXPIRED || model.announcementsNotice.value != null) }
+                        it.cached.sync.session.requiresLogin || model.announcementsNotice.value != null) }
                 } ?: model.state.value
                 val fresh = settled.cached.announcements.lastSuccessAt != previous
                 val items = settled.cached.announcements.items
@@ -353,7 +609,7 @@ class DemoSmokeInstrumentation : Instrumentation() {
                     model.state.first { it.preferences.active == account &&
                         (it.cached.sync.lastSuccessAt != null || it.cached.sync.session != SessionStatus.UNKNOWN) }
                 }
-                if (cached == null || cached.cached.sync.session == SessionStatus.EXPIRED) {
+                if (cached == null || cached.cached.sync.session.requiresLogin) {
                     results += "${slot.name}: canlı oturum doğrulanamadı."
                     continue
                 }
@@ -363,7 +619,7 @@ class DemoSmokeInstrumentation : Instrumentation() {
                     withTimeoutOrNull(55_000) { notice.await() }
                     notice.cancel()
                     cached = model.state.value
-                    if (cached.cached.sync.session == SessionStatus.EXPIRED) {
+                    if (cached.cached.sync.session.requiresLogin) {
                         results += "${slot.name}: canlı oturum yenilenmeli."
                         continue
                     }
@@ -453,10 +709,10 @@ class DemoSmokeInstrumentation : Instrumentation() {
         val settled = withTimeoutOrNull(75_000) {
             model.state.first {
                 it.preferences.active == account && !it.busy &&
-                    ((it.cached.sync.lastSuccessAt ?: 0L) >= started || it.cached.sync.session == SessionStatus.EXPIRED)
+                    ((it.cached.sync.lastSuccessAt ?: 0L) >= started || it.cached.sync.session.requiresLogin)
             }
         } ?: error("OBS yenilemesi tamamlanmadı.")
-        check(settled.cached.sync.session != SessionStatus.EXPIRED) { "OBS oturumunun süresi dolmuş." }
+        check(settled.cached.sync.session.requiresLogin.not()) { "OBS oturumunun süresi dolmuş." }
         val term = checkNotNull(settled.latestGradedTerm)
         val label = settled.cached.data.termLabels.getValue(term)
         val actual = AcademicPeriod.parse(term, label)
@@ -504,12 +760,12 @@ class DemoSmokeInstrumentation : Instrumentation() {
                 it.preferences.active == account && !it.busy && (
                     (it.cached.officialAgnoSyncedAt ?: 0L) >= started ||
                         (it.cached.sync.lastSuccessAt ?: 0L) >= started ||
-                        it.cached.sync.session == SessionStatus.EXPIRED ||
+                        it.cached.sync.session.requiresLogin ||
                         (it.cached.sync.manualRetryAt ?: 0L) > started
                 )
             }
         } ?: error("OBS yenilemesi tamamlanmadı.")
-        check(settled.cached.sync.session != SessionStatus.EXPIRED) { "OBS oturumunun süresi dolmuş." }
+        check(settled.cached.sync.session.requiresLogin.not()) { "OBS oturumunun süresi dolmuş." }
         check((settled.cached.officialAgnoSyncedAt ?: 0L) >= started) { "Yenilemede resmî AGNO alınamadı." }
         check(settled.displayAgno == expected) { "Birincil hesapta OBS AGNO beklenen değerden farklı." }
         val year = expectedYear

@@ -6,7 +6,6 @@ import androidx.work.CoroutineWorker
 import androidx.work.ListenableWorker.Result
 import androidx.work.WorkerParameters
 import com.obes.app.data.profile.LocalPreferencesStore
-import com.obes.app.data.session.ObsCookieStore
 import com.obes.app.domain.academic.AcademicRepository
 import com.obes.app.domain.academic.AccountSlot
 import com.obes.app.domain.academic.SessionStatus
@@ -35,7 +34,6 @@ internal class GradeSyncCheck @Inject constructor(
     private val preferences: LocalPreferencesStore,
     private val profiles: UniversityProfiles,
     private val academics: AcademicRepository,
-    private val cookies: ObsCookieStore,
     private val notifications: GradeNotifications,
 ) {
     suspend fun run(): Result = try {
@@ -46,7 +44,7 @@ internal class GradeSyncCheck @Inject constructor(
 
     private suspend fun checkGrades(): Result {
         val settings = preferences.data.first()
-        if (settings.demoProfile != null || !settings.gradeCheckInterval.enabled || !notifications.canNotifyGrades()) {
+        if (settings.demoProfile != null || !settings.gradeCheckInterval.enabled) {
             return Result.success()
         }
         val profilesById = profiles.load().associateBy { it.id }
@@ -68,37 +66,23 @@ internal class GradeSyncCheck @Inject constructor(
         if (!preferences.data.first().allows(account)) return Result.success()
         val previous = academics.observe(account).first()
         if (previous.sync.session != SessionStatus.ACTIVE) return Result.success()
-        if (!cookies.hasSession(profile, account.localId)) return Result.success()
-        if (!preferences.data.first().allows(account)) return Result.success()
+        val currentSettings = preferences.data.first()
+        if (!currentSettings.allows(account)) return Result.success()
+        val trigger = if (currentSettings.fullBackgroundSync) SyncTrigger.BACKGROUND else SyncTrigger.GRADE_CHECK
 
-        return when (val result = academics.refresh(account, profile, SyncTrigger.GRADE_CHECK)) {
+        return when (val result = academics.refresh(account, profile, trigger)) {
             is SyncResult.Updated -> {
-                if (result.gradeChanges.isNotEmpty() &&
-                    preferences.data.first().allows(account)) {
-                    notifications.gradesUpdated(account.slot)
+                val current = academics.observe(account).first()
+                val notices = gradeNotices(previous.data, current.data, result.gradeChanges)
+                if (notices.isNotEmpty() && notifications.canNotifyGrades() && preferences.data.first().allows(account)) {
+                    notifications.gradesUpdated(account.slot, notices)
                 }
                 Result.success()
             }
-            SyncResult.SessionExpired -> {
-                if (notifications.canNotifyExpiry() && claimExpiryNotice(account)) notifications.sessionExpired(account.slot)
-                Result.success()
-            }
+            SyncResult.SessionExpired -> Result.success()
             is SyncResult.Unavailable -> if (result.code.isTransient()) Result.retry() else Result.success()
             is SyncResult.Cooldown, SyncResult.InProgress -> Result.success()
         }
-    }
-
-    private suspend fun claimExpiryNotice(account: StudyAccount.Real): Boolean {
-        var claimed = false
-        preferences.update { current ->
-            if (current.allows(account) && current.expiryNotice(account.slot) != account.localId) {
-                claimed = true
-                current.withExpiryNotice(account.slot, account.localId)
-            } else {
-                current
-            }
-        }
-        return claimed
     }
 
     private fun LocalPreferences.allows(account: StudyAccount.Real): Boolean =

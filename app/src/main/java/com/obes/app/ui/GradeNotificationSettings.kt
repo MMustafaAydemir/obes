@@ -31,7 +31,14 @@ import com.obes.app.data.background.gradeNotificationsAllowed
 import com.obes.app.domain.profile.GradeCheckInterval
 
 @Composable
-internal fun GradeNotificationSettings(interval: GradeCheckInterval, onChange: (GradeCheckInterval) -> Unit) {
+internal fun SyncSettings(
+    interval: GradeCheckInterval,
+    fullSync: Boolean,
+    busy: Boolean,
+    onChange: (GradeCheckInterval) -> Unit,
+    onScopeChange: (Boolean) -> Unit,
+    onRefresh: () -> Unit,
+) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var allowed by remember(context) { mutableStateOf(gradeNotificationsAllowed(context)) }
@@ -60,21 +67,34 @@ internal fun GradeNotificationSettings(interval: GradeCheckInterval, onChange: (
         }
     }
 
-    val options = GradeCheckInterval.entries.map { it to if (it.enabled) "${it.hours} saat" else "Kapalı" }
+    val options = GradeCheckInterval.entries.filter { it.enabled }.map {
+        it to if (it.minutes < 60) "${it.minutes} dakika" else "${it.minutes / 60} saat"
+    }
     Panel {
-        Text("Not bildirimleri", style = MaterialTheme.typography.titleMedium)
+        Text("Senkronizasyon", style = MaterialTheme.typography.titleMedium)
+        TextButton(onClick = onRefresh, enabled = !busy) {
+            Text(if (busy) "İşlem sürüyor…" else "Şimdi eşitle")
+        }
+        Text("Seçili hesabın tüm akademik verilerini yeniler.", style = MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Arka plan not kontrolü", Modifier.weight(1f))
+            Text("Arka planda eşitle", Modifier.weight(1f))
             Switch(
                 checked = interval.enabled,
                 onCheckedChange = { select(if (it) GradeCheckInterval.EVERY_THREE_HOURS else GradeCheckInterval.OFF) },
-                modifier = Modifier.named("Arka plan not kontrolü"),
+                modifier = Modifier.named("Arka planda eşitle"),
             )
         }
-        ChoiceMenu("Not kontrolü aralığı", options.toMap().getValue(interval), options, choose = ::select)
+        if (interval.enabled) {
+            Text("Eşitleme aralığı", style = MaterialTheme.typography.labelLarge)
+            ChoiceMenu("Eşitleme aralığı", options.toMap().getValue(interval), options, choose = ::select)
+            val scopes = listOf(false to "Notlar ve sınıf ortalamaları", true to "Tüm akademik veriler")
+            ChoiceMenu("Eşitlenecek veriler", scopes.toMap().getValue(fullSync), scopes, choose = onScopeChange)
+            Text("İnternet bağlantısıyla, oturumu açık her hesap ayrı eşitlenir. Android çalışmayı geciktirebilir.",
+                style = MaterialTheme.typography.bodySmall)
+        }
         if (interval.enabled && !allowed) {
             Text(
-                "Bildirimler Android ayarlarında kapalı. Not bildirimleri için izin verin.",
+                "Eşitleme açık. Yeni notlardan haberdar olmak için bildirim izni verin.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )

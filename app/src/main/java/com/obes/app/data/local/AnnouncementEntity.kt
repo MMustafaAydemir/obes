@@ -34,3 +34,19 @@ data class AnnouncementEntity(
 ) {
     override fun toString() = "AnnouncementEntity(redacted)"
 }
+
+@Entity(
+    tableName = "public_announcement_pages",
+    primaryKeys = ["accountId", "source", "page"],
+    foreignKeys = [ForeignKey(entity = StudentAccountEntity::class, parentColumns = ["id"],
+        childColumns = ["accountId"], onDelete = ForeignKey.CASCADE)],
+)
+data class PublicPageEntity(
+    val accountId: String,
+    val source: String,
+    val departmentId: String?,
+    val page: Int,
+    val itemsJson: String,
+    val nextUrl: String?,
+    val syncedAt: Long,
+)
